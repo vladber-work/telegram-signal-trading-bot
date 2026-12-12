@@ -27,6 +27,9 @@ Built with **Python 3, asyncio, Telethon, ccxt, openpyxl, pytest**.
 - **Execution via ccxt**: market or limit entry (best bid/ask with a market fallback), stop-loss
   attached to the entry order, one reduce-only take-profit order per signal target, sized from the
   actually filled quantity, handling of lot multipliers (`1000PEPE`, `SHIB1000`) and coarse lot steps.
+- **Safe retries**: every order carries its own ID. After a timeout the bot looks the order up by that ID
+  and, if it is not found, sends it again with the same ID, which Bybit rejects if the first request did
+  arrive. After a limit entry the remainder is bought at market only once the limit order is confirmed closed.
 - **Position management**: breakeven after TP1 based on the real position size on the exchange
   (not only on channel messages), stop never loosened, reversal on an opposite signal, closing a
   freshly opened position if the channel cancels the signal.
@@ -156,7 +159,8 @@ mypy .
 
 The tests cover settings validation, the signal parsers, position sizing and leverage limits, and the backtester
 (including an end-to-end run with a fake public-data client, without network or API keys).
-The trade engine, the exchange client and the Telegram listener are not covered yet.
+Order execution is tested against an in-memory exchange with lost requests, lost responses and failed
+lookups. The breakeven logic and the Telegram listener are not covered yet.
 
 ## Results
 

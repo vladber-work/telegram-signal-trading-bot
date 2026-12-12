@@ -135,6 +135,13 @@ class TradeEngine:
         self._recent_signals[key] = now
         return last_seen is not None and (now - last_seen) < DEDUP_WINDOW_SECONDS
 
+    def _skip_until_repeated(self, signal: TradeSignal, error: Exception) -> None:
+        """The exchange did not answer before any order was sent. The signal is forgotten by
+        the duplicate filter, so that a repeat from the channel is handled as a new one."""
+        self._recent_signals.pop(signal.dedup_key, None)
+        logger.error("Signal for %s not handled, no data from the exchange: %s. It will be "
+                     "handled if the channel repeats it.", signal.symbol, error)
+
     def _reset_day_if_needed(self, current_balance: float) -> None:
         # The day's base balance is recorded on first use (otherwise on the
         # start day it stays empty and the daily loss limit does not work at all)
@@ -285,7 +292,11 @@ class TradeEngine:
         exchange_entry_high = signal.entry_high * multiplier
 
         if self.exchange:
-            current_price = self.exchange.get_current_price(ccxt_symbol)
+            try:
+                current_price = self.exchange.get_current_price(ccxt_symbol)
+            except Exception as e:
+                self._skip_until_repeated(signal, e)
+                return
             tol = self.cfg.entry_zone_tolerance_pct / 100
             allowed_low = exchange_entry_low * (1 - tol)
             allowed_high = exchange_entry_high * (1 + tol)
@@ -306,7 +317,11 @@ class TradeEngine:
         # Get the balance. In DRY_RUN without a real exchange connection a
         # placeholder is used so the sizing logic can still be checked.
         if self.exchange:
-            balance = self.exchange.get_usdt_balance()
+            try:
+                balance = self.exchange.get_usdt_balance()
+            except Exception as e:
+                self._skip_until_repeated(signal, e)
+                return
         else:
             balance = 1000.0  # virtual balance for testing DRY_RUN without exchange keys
 
@@ -337,22 +352,11 @@ class TradeEngine:
             )
             return
 
-        # If there is already a position in the opposite direction, close it
+        # _close_opposite_position has already run: if the position is still here, closing it
+        # was not allowed or failed, so there is nothing to reverse.
         if existing and existing["direction"] != signal.direction:
-            if self.cfg.auto_close_on_opposite:
-                logger.info("Closing the opposite position for %s before the new entry", signal.symbol)
-                if self.exchange and not self.cfg.dry_run:
-                    self.exchange.close_position_market(
-                        existing["ccxt_symbol"], existing["direction"], existing["exchange_quantity"]
-                    )
-                    self.exchange.cancel_all_open_orders(existing["ccxt_symbol"])
-                del self._open_positions[signal.symbol]
-            else:
-                logger.info(
-                    "An opposite position is already open for %s and AUTO_CLOSE_ON_OPPOSITE=false: skipping",
-                    signal.symbol,
-                )
-                return
+            logger.warning("The opposite position for %s is still open: not entering", signal.symbol)
+            return
         elif existing:
             logger.info("A position in the same direction already exists for %s: not opening a new one", signal.symbol)
             return

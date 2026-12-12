@@ -9,6 +9,7 @@ alone, check it with your own eyes in the exchange UI.
 import logging
 import re
 import time
+import uuid
 
 import ccxt
 
@@ -20,6 +21,24 @@ _free_balance_warned = False
 # but tolerates lagging behind by up to recvWindow (10 s here). So the timestamp is shifted
 # slightly BACK on purpose: a small drift of the local clock then does not cause error 10002.
 TIME_SAFETY_MARGIN_MS = 1500
+
+READ_ATTEMPTS = 3        # reads and other requests that are safe to repeat
+SUBMIT_ATTEMPTS = 2      # order submissions, both with the same order ID
+LOOKUP_ATTEMPTS = 3      # how many times to look for an order before giving up
+
+
+class OrderStateUnknown(ccxt.BaseError):
+    """The exchange did not confirm whether the order was accepted."""
+    def __init__(self, message: str, client_id: str):
+        super().__init__(message)
+        self.client_id = client_id
+
+
+def _is_ambiguous(error: ccxt.BaseError) -> bool:
+    """True if the order may have been accepted despite the error (timeout, dropped
+    connection, internal error of the exchange). A clear rejection is not ambiguous."""
+    return isinstance(error, ccxt.OperationFailed) or "10016" in str(error)
+
 
 # Possible lot multipliers of "cheap" coins on Bybit.
 _LOT_MULTIPLIERS = (1000, 10000, 100000, 1000000, 10000000)
@@ -83,6 +102,19 @@ class ExchangeClient:
         if abs(new - old) > 500:
             logger.info("Clock offset updated: %d ms -> %d ms (local clock "
                         "relative to the exchange)", old, new)
+
+    @staticmethod
+    def _retry(request, *args, **kwargs):
+        """Repeats a request after a network error. Only for requests that are safe to
+        repeat (reads, set leverage, cancel). New orders go through _submit instead."""
+        for attempt in range(1, READ_ATTEMPTS + 1):
+            try:
+                return request(*args, **kwargs)
+            except ccxt.NetworkError as e:
+                if attempt == READ_ATTEMPTS:
+                    raise
+                logger.info("Network error (attempt %d of %d), retrying: %s", attempt, READ_ATTEMPTS, e)
+                time.sleep(0.5 * attempt)
 
     def resolve_market(self, raw_symbol: str) -> tuple[str, int]:
         """
@@ -153,7 +185,7 @@ class ExchangeClient:
     def get_current_price(self, symbol: str) -> float:
         """Current price (last trade) for a symbol, used to check whether the price
         has left the entry zone by the time the signal is processed."""
-        ticker = self.exchange.fetch_ticker(symbol)
+        ticker = self._retry(self.exchange.fetch_ticker, symbol)
         return float(ticker["last"])
 
     def get_open_positions_info(self) -> list[dict]:
@@ -165,7 +197,7 @@ class ExchangeClient:
         (crash, OS update) the bot "forgets" the trades that are already
         open, and MAX_CONCURRENT_POSITIONS stops being accurate.
         """
-        positions = self.exchange.fetch_positions()
+        positions = self._retry(self.exchange.fetch_positions)
         result = []
         for p in positions:
             contracts = float(p.get("contracts") or 0)
@@ -187,7 +219,7 @@ class ExchangeClient:
 
     def get_usdt_balance(self) -> float:
         global _free_balance_warned
-        balance = self.exchange.fetch_balance()
+        balance = self._retry(self.exchange.fetch_balance)
         usdt = balance.get("USDT") or {}
         free = usdt.get("free")
         if free is None:
@@ -203,22 +235,90 @@ class ExchangeClient:
                 )
         return float(free or 0)
 
-    def get_open_position_side(self, symbol: str) -> str | None:
-        """Returns 'long' / 'short' if there is an open position for the symbol, otherwise None."""
-        positions = self.exchange.fetch_positions([symbol])
-        for pos in positions:
-            contracts = float(pos.get("contracts") or 0)
-            if contracts > 0:
-                return "long" if pos.get("side") == "long" else "short"
-        return None
-
     def set_leverage(self, symbol: str, leverage: int) -> None:
+        """Raises if the leverage could not be set: with an unknown, higher leverage the
+        liquidation price could be closer than the stop-loss, so the entry must not happen."""
         try:
-            self.exchange.set_leverage(leverage, symbol)
+            self._retry(self.exchange.set_leverage, leverage, symbol)
         except ccxt.BaseError as e:
             if "110043" in str(e) or "leverage not modified" in str(e):
                 return  # leverage is already set to this value: not an error
-            logger.warning("Could not set leverage for %s: %s", symbol, e)
+            raise
+
+    # ------------------------------------------------------------------ orders
+
+    def _submit(self, symbol: str, type: str, side: str, amount: float,
+                price: float | None = None, params: dict | None = None) -> str:
+        """
+        Sends an order and returns our own ID of it (orderLinkId on Bybit).
+
+        A timeout does not tell whether the exchange got the order. So after an unclear
+        error the order is looked up by its ID, and only if it is not there it is sent
+        again WITH THE SAME ID: if the first request did arrive, Bybit rejects the second
+        one as a duplicate. That makes the retry safe.
+
+        A clear rejection (no balance, wrong size) is raised as is, without a retry.
+        OrderStateUnknown means that even the lookups gave no answer.
+        """
+        client_id = f"bot-{uuid.uuid4().hex}"  # 36 characters, the maximum on Bybit
+        unclear = False
+        for attempt in range(1, SUBMIT_ATTEMPTS + 1):
+            try:
+                self.exchange.create_order(
+                    symbol=symbol, type=type, side=side, amount=amount, price=price,
+                    params={**(params or {}), "clientOrderId": client_id})
+                return client_id
+            except ccxt.BaseError as e:
+                if not unclear and not _is_ambiguous(e):
+                    raise
+                unclear = True
+                logger.warning("No clear answer for the %s %s order on %s (attempt %d of %d): %s",
+                               type, side, symbol, attempt, SUBMIT_ATTEMPTS, e)
+            if self._find_order(symbol, client_id):
+                logger.info("The order on %s did reach the exchange, not sending it again", symbol)
+                return client_id
+        raise OrderStateUnknown(
+            f"the exchange did not confirm the {type} {side} order on {symbol}: "
+            f"check it in the Bybit app (order link ID {client_id})", client_id)
+
+    def _find_order(self, symbol: str, client_id: str, attempts: int = LOOKUP_ATTEMPTS) -> dict | None:
+        """Finds an order by our ID. None means "not found or no answer", so it must never
+        be read as "not filled"."""
+        params = {"orderLinkId": client_id}
+        for attempt in range(attempts):
+            if attempt:
+                time.sleep(0.5)
+            try:
+                # Open orders first: an order that closes in between is then found in the history.
+                for fetch in (self.exchange.fetch_open_orders,
+                              self.exchange.fetch_canceled_and_closed_orders):
+                    for order in fetch(symbol, params=params):
+                        if order.get("clientOrderId") == client_id:
+                            return order
+            except ccxt.BaseError as e:
+                logger.info("Could not look up the order on %s: %s", symbol, e)
+        return None
+
+    def _final_fill(self, symbol: str, client_id: str) -> float | None:
+        """Filled size of an order that can no longer change. None if the order is still
+        open or its state could not be determined."""
+        for attempt in range(LOOKUP_ATTEMPTS):
+            if attempt:
+                time.sleep(0.5)
+            order = self._find_order(symbol, client_id)
+            if order and order["status"] != "open":
+                return float(order.get("filled") or 0)
+        return None
+
+    def _cancel_and_get_fill(self, symbol: str, client_id: str) -> float | None:
+        """Cancels an order and returns how much of it was filled. None if the exchange did
+        not confirm that the order is closed: it may still fill later."""
+        try:
+            self._retry(self.exchange.cancel_order, None, symbol, params={"orderLinkId": client_id})
+        except ccxt.BaseError as e:
+            # Either it has already filled or the request failed: the order state tells which.
+            logger.info("The entry order on %s was not cancelled: %s", symbol, e)
+        return self._final_fill(symbol, client_id)
 
     def close_position_market(self, symbol: str, side: str, quantity: float) -> None:
         """
@@ -232,13 +332,7 @@ class ExchangeClient:
         """
         close_side = "sell" if side == "long" else "buy"
         try:
-            self.exchange.create_order(
-                symbol=symbol,
-                type="market",
-                side=close_side,
-                amount=quantity,
-                params={"reduceOnly": True},
-            )
+            self._submit(symbol, "market", close_side, quantity, params={"reduceOnly": True})
             logger.info("Closed position %s (%s), size %s", symbol, side, quantity)
         except ccxt.BaseError as e:
             if "position is zero" in str(e) or "110017" in str(e):
@@ -253,7 +347,7 @@ class ExchangeClient:
         """Actual size of the open position for a symbol (in exchange units).
         0.0 means no position, None means it could not be determined (request error)."""
         try:
-            for pos in self.exchange.fetch_positions([symbol]):
+            for pos in self._retry(self.exchange.fetch_positions, [symbol]):
                 contracts = float(pos.get("contracts") or 0)
                 if contracts > 0:
                     return contracts
@@ -286,42 +380,44 @@ class ExchangeClient:
 
         Each TP order is placed independently: a failure of one does not cancel the others
         and does not lose the already open position (it is protected by the stop-loss).
+
+        The filled size comes from the entry orders themselves. Raises if nothing was opened
+        because of an error, or OrderStateUnknown if that could not be determined.
         """
         self.set_leverage(symbol, leverage)
 
         side = "buy" if direction == "long" else "sell"
         close_side = "sell" if direction == "long" else "buy"
 
-        if entry_mode == "limit":
-            entry_order = self._enter_with_limit(
-                symbol, direction, quantity, stop_loss, limit_timeout_sec, zone)
-        else:
-            entry_order = self.exchange.create_order(
-                symbol=symbol, type="market", side=side, amount=quantity,
-                params={"stopLoss": str(stop_loss)},
-            )
+        params = {"stopLoss": str(stop_loss)}
+        filled: float | None
+        try:
+            if entry_mode == "limit":
+                filled = self._enter_with_limit(symbol, side, quantity, params, limit_timeout_sec, zone)
+            else:
+                filled = self._final_fill(symbol, self._submit(symbol, "market", side, quantity, params=params))
+        except OrderStateUnknown:
+            if not self.get_position_size(symbol):
+                raise
+            filled = None  # the position is there, so the order did get through
 
-        # How much was actually filled. The position may appear in the API with a small delay.
-        actual = self.get_position_size(symbol)
-        if actual == 0.0:
-            time.sleep(0.7)
-            actual = self.get_position_size(symbol)
+        if filled is None:
+            # The order state is not available: fall back to the position itself. It may
+            # appear in the API with a small delay.
+            filled = self.get_position_size(symbol)
+            if filled == 0.0:
+                time.sleep(0.7)
+                filled = self.get_position_size(symbol)
+        if filled is None:
+            filled = quantity  # assume the plan: TPs are reduce-only, so they cannot open anything
 
-        if actual is None:
-            total = quantity  # could not determine: assume the plan
-        elif actual <= 0:
-            logger.error(
-                "After entering %s no position is visible on the exchange (no fill, or it was "
-                "already closed): not placing TPs", symbol,
-            )
-            return {"entry_order": entry_order, "tp_orders": [], "position_size": 0.0}
-        else:
-            total = min(actual, quantity)
-            if actual < quantity * 0.99:
-                logger.warning(
-                    "%s filled only %s of %s: laying out TPs from the actual size",
-                    symbol, actual, quantity,
-                )
+        if filled <= 0:
+            logger.error("The entry order for %s was not filled: not placing TPs", symbol)
+            return {"tp_orders": [], "position_size": 0.0}
+        total = min(filled, quantity)
+        if total < quantity * 0.99:
+            logger.warning("%s filled only %s of %s: laying out TPs from the actual size",
+                           symbol, total, quantity)
 
         # How many TP orders fit into the position at all. Expensive contracts (BTC, ETH)
         # have a coarse minimum size step: with a 0.001 BTC position a quarter (0.00025)
@@ -362,15 +458,8 @@ class ExchangeClient:
                 continue
 
             try:
-                order = self.exchange.create_order(
-                    symbol=symbol,
-                    type="limit",
-                    side=close_side,
-                    amount=leg_qty,
-                    price=target_price,
-                    params={"reduceOnly": True},
-                )
-                tp_orders.append(order)
+                tp_orders.append(self._submit(
+                    symbol, "limit", close_side, leg_qty, target_price, {"reduceOnly": True}))
                 logger.info("TP%s for %s: size=%s, price=%s", i + 1, symbol, leg_qty, target_price)
             except ccxt.BaseError as e:
                 logger.warning(
@@ -390,17 +479,17 @@ class ExchangeClient:
             "Opened position %s %s, size=%s, leverage=%sx, SL=%s, targets placed=%s of %s",
             symbol, direction, total, leverage, stop_loss, len(tp_orders), len(targets),
         )
-        return {"entry_order": entry_order, "tp_orders": tp_orders, "position_size": total}
+        return {"tp_orders": tp_orders, "position_size": total}
 
     def _enter_with_limit(
         self,
         symbol: str,
-        direction: str,
+        side: str,
         quantity: float,
-        stop_loss: float,
+        params: dict,
         timeout_sec: int,
         zone: tuple[float, float] | None,
-    ):
+    ) -> float | None:
         """
         Entry with a limit order at the best price on our side of the book (bid for a long,
         ask for a short). If the order fills as a maker, the fee is noticeably lower than for a
@@ -408,52 +497,48 @@ class ExchangeClient:
         the order is cancelled and the remainder is filled AT MARKET, but only if the price is still in the
         entry zone (zone = allowed bounds including tolerance); otherwise the remainder is skipped.
         The stop-loss is attached to the order and applies to the actually filled position.
-        The source of truth for the size is the exchange position: its size is compared with the size before entry.
+
+        The remainder is bought only after the exchange has confirmed that the limit order is
+        closed and how much of it was filled. Without that confirmation buying "the rest"
+        could double the position.
+
+        Returns the filled size, or None if it could not be determined.
         """
-        side = "buy" if direction == "long" else "sell"
-        params = {"stopLoss": str(stop_loss)}
-
-        def market_entry(amount):
-            return self.exchange.create_order(
-                symbol=symbol, type="market", side=side, amount=amount, params=params)
-
         try:
-            ticker = self.exchange.fetch_ticker(symbol)
-            price = float(ticker["bid"] if direction == "long" else ticker["ask"])
+            ticker = self._retry(self.exchange.fetch_ticker, symbol)
+            price = float(ticker["bid"] if side == "buy" else ticker["ask"])
             if price <= 0:
                 raise ValueError("empty order book")
         except (ccxt.BaseError, KeyError, TypeError, ValueError) as e:
             logger.warning("Limit entry for %s not possible (no order book price: %s), entering at market",
                            symbol, e)
-            return market_entry(quantity)
-
-        base = self.get_position_size(symbol) or 0.0
-        order = self.exchange.create_order(
-            symbol=symbol, type="limit", side=side, amount=quantity, price=price, params=params)
-
-        def filled_now() -> float:
-            size = self.get_position_size(symbol)
-            return max(0.0, size - base) if size is not None else 0.0
-
-        started = time.time()
-        filled = 0.0
-        while time.time() - started < timeout_sec:
-            time.sleep(1.0)
-            filled = filled_now()
-            if filled >= quantity * 0.99:
-                logger.info("Limit entry for %s filled in %.0f s (size %s at %s)",
-                            symbol, time.time() - started, filled, price)
-                return order
+            return self._final_fill(symbol, self._submit(symbol, "market", side, quantity, params=params))
 
         try:
-            self.exchange.cancel_order(order["id"], symbol)
-        except ccxt.BaseError as e:
-            logger.info("Limit entry order for %s was not cancelled (%s): most likely it has already filled", symbol, e)
-        time.sleep(0.5)
-        filled = filled_now()
+            client_id = self._submit(symbol, "limit", side, quantity, price, params)
+        except OrderStateUnknown as e:
+            self._cancel_and_get_fill(symbol, e.client_id)  # do not leave it on the book
+            raise
+
+        started = time.monotonic()
+        filled: float | None = None
+        while filled is None and time.monotonic() - started < timeout_sec:
+            time.sleep(1.0)
+            order = self._find_order(symbol, client_id, attempts=1)
+            if order and order["status"] != "open":
+                filled = float(order.get("filled") or 0)
+        if filled is None:
+            filled = self._cancel_and_get_fill(symbol, client_id)
+        if filled is None:
+            logger.error(
+                "The limit entry order for %s could not be confirmed as closed: not buying the "
+                "remainder. Check in the Bybit app that it is not left open (order link ID %s).",
+                symbol, client_id)
+            return None
+        waited = time.monotonic() - started
         if filled >= quantity * 0.99:
-            logger.info("Limit entry for %s filled at the moment of cancellation (size %s)", symbol, filled)
-            return order
+            logger.info("Limit entry for %s filled in %.0f s (size %s at %s)", symbol, waited, filled, price)
+            return filled
 
         try:
             remaining = float(self.exchange.amount_to_precision(symbol, round(quantity - filled, 10)))
@@ -462,20 +547,32 @@ class ExchangeClient:
         if remaining <= 0:
             logger.info("Limit entry for %s: filled %s of %s, the remainder is too small: no fallback needed",
                         symbol, filled, quantity)
-            return order
+            return filled
 
-        if zone is not None:
-            now_price = self.get_current_price(symbol)
-            if not (zone[0] <= now_price <= zone[1]):
-                logger.warning(
-                    "Limit entry for %s: filled %s of %s in %d s, and the price %.8g is already outside "
-                    "the entry zone %.8g-%.8g: not filling the remainder",
-                    symbol, filled, quantity, timeout_sec, now_price, zone[0], zone[1])
-                return order
-
-        logger.info("Limit entry for %s: filled %s of %s in %d s, filling the remainder %s at market",
-                    symbol, filled, quantity, timeout_sec, remaining)
-        return market_entry(remaining)
+        # From here on a part may already be filled, so errors must not escape: the filled
+        # part still needs its take-profits.
+        try:
+            if zone is not None:
+                now_price = self.get_current_price(symbol)
+                if not (zone[0] <= now_price <= zone[1]):
+                    logger.warning(
+                        "Limit entry for %s: filled %s of %s in %.0f s, and the price %.8g is already outside "
+                        "the entry zone %.8g-%.8g: not filling the remainder",
+                        symbol, filled, quantity, waited, now_price, zone[0], zone[1])
+                    return filled
+            logger.info("Limit entry for %s: filled %s of %s in %.0f s, filling the remainder %s at market",
+                        symbol, filled, quantity, waited, remaining)
+            rest = self._final_fill(symbol, self._submit(symbol, "market", side, remaining, params=params))
+        except OrderStateUnknown as e:
+            logger.error("Limit entry for %s: %s", symbol, e)
+            return None
+        except ccxt.BaseError as e:
+            if filled <= 0:
+                raise
+            logger.warning("Limit entry for %s: the remainder was not filled (%s), keeping %s",
+                           symbol, e, filled)
+            return filled
+        return None if rest is None else filled + rest
 
     def count_tp_legs(self, symbol: str, quantity: float, n_targets: int) -> int:
         """How many TP orders will fit into a position of the planned size BEFORE entry.
@@ -515,7 +612,7 @@ class ExchangeClient:
         """Price of the stop-loss currently set on the position. 0.0 means no stop,
         None means it could not be determined."""
         try:
-            for pos in self.exchange.fetch_positions([symbol]):
+            for pos in self._retry(self.exchange.fetch_positions, [symbol]):
                 if float(pos.get("contracts") or 0) <= 0:
                     continue
                 info = pos.get("info") or {}
