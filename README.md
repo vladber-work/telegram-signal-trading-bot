@@ -134,7 +134,8 @@ Logs go to `logs/bot.log`, journals to `data/`.
 python backtest.py --journal data/observe_journal.csv
 ```
 
-It downloads public 1-minute candles from Bybit, so no API keys are needed. `examples/sample_signals.csv`
+It downloads public 1-minute candles from Bybit, so no API keys are needed. Bybit blocks
+requests from some countries (HTTP 403); the backtester cannot run there. `examples/sample_signals.csv`
 documents the journal format and is used by the tests; its prices are synthetic, so running it against
 real candles gives meaningless numbers. Use a journal recorded by the bot instead.
 
@@ -157,30 +158,27 @@ The trade engine, the exchange client and the Telegram listener are not covered 
 
 ## Results
 
-> The figures below are the author's own summary of private trading records. The raw data is not
-> published, so they cannot be reproduced from this repository.
+The bot traded a real Bybit account in October and November 2026. Live trading was stopped because it
+lost money after fees. The numbers below come from the exchange's own Closed P&L export (`report.py`)
+for **16 October to 6 November 2026**. They cover every position closed on the account in that period.
+The raw export is private and is not published.
 
-The bot traded a real Bybit account (USDT perpetuals) for about one month, October to November 2026:
-
-- **340+ live trades**, 24/7 on a home computer, with automatic restarts and reconciliation.
-- **Net result: roughly break-even before fees, negative after fees.** Live trading was stopped after
-  this evaluation. The risk per trade was lowered during the test.
-- Two additional signal sources were recorded in observe mode and backtested on 1-minute candles
-  before risking money on them: neither showed a reliable edge, so they were never traded.
+| Metric | Before fees | After fees |
+|---|---|---|
+| Closed positions | 281 | 281 |
+| Win rate | 73.3% | 58.4% |
+| Profit factor (gross profit / gross loss) | 0.98 | 0.75 |
 
 ### Lessons learned
 
-- **Fees decided the outcome.** Over the whole period the trading fees were larger than the gross profit
-  of the signals, which turned a slightly positive result into a loss. Limit (maker) entries helped, but
-  only a third to two thirds of them filled before the price moved away (depending on the period).
-- **Per-trade risk does not cap correlated risk.** The worst days came from several signals in the same
-  direction hitting their stops within minutes of each other. Fixed risk per trade does not protect
-  against a cluster of correlated positions.
-- **Judge a signal source on data, not on screenshots.** One observed channel was negative under every tested
-  exit rule (41 signals). Another (9 signals) looked profitable until reading the actual messages
-  showed that its best trade was a limit order that never filled, which also exposed a limitation of this
-  backtester: it assumes an entry at the market price when the signal appears.
-
+- **Fees made up about 91% of the net loss.** Before fees the result was close to zero, slightly
+  negative. Fees cost about 0.16% of the position size per round trip.
+- **A high win rate is not an edge.** After fees 58% of positions were profitable, but the average
+  winner was only 0.54 of the average loser.
+- **Per-trade risk does not cap correlated risk.** On one of the five worst days, positions in five
+  coins, all in the same direction, were closed at a loss within one hour.
+- **Small samples prove little.** Two more signal sources were recorded in observe mode and never
+  traded. After removing duplicates they gave only 42 and 13 usable signals.
 ## Security notes
 
 - `.env`, `*.session`, `data/` and `logs/` are git-ignored: they contain API keys, Telegram account
