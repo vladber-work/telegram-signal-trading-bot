@@ -1,0 +1,8 @@
+time,source,event,msg_id,reply_to,symbol,direction,entry,targets,leverage,size_pct,bybit_symbol,multiplier,bybit_price,note,text
+2026-01-05 10:00:00,hashtag,signal,101,,AAAUSDT,long,,,5-50,,AAA/USDT:USDT,1,1.0,synthetic example,
+2026-01-05 10:05:00,hashtag,signal,102,,AAAUSDT,long,,,5-50,,AAA/USDT:USDT,1,1.0,duplicate within 15 min,
+2026-01-05 10:06:00,hashtag,message,103,101,,,,,,,,,,,target reached
+2026-01-05 12:00:00,hashtag,signal,104,,BBBUSDT,short,,,5-50,,BBB/USDT:USDT,1,2.0,synthetic example,
+2026-01-05 13:00:00,plain,signal,201,,CCCUSDT,long,0.5,0.55,10,0.1,CCC/USDT:USDT,1,0.5,synthetic example,
+2026-01-05 14:00:00,plain,signal,202,,DDDUSDT,short,0.8,0.08,10,0.1,DDD/USDT:USDT,1,0.8,typo in target (rejected),
+2026-01-05 15:00:00,plain,signal,203,,EEEUSDT,long,1.0,1.1,10,0.1,,,,not listed on Bybit (skipped),
