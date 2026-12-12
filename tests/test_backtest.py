@@ -12,7 +12,7 @@ SAMPLE = os.path.join(os.path.dirname(__file__), "..", "examples", "sample_signa
 
 def candles(*bars):
     """bars: (high, low, close) tuples -> 1-minute candles."""
-    return [[i * 60_000, c, h, l, c, 0] for i, (h, l, c) in enumerate(bars)]
+    return [[i * 60_000, close, high, low, close, 0] for i, (high, low, close) in enumerate(bars)]
 
 
 def test_long_hits_target():

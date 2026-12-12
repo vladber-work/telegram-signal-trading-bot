@@ -3,12 +3,12 @@ import logging
 import os
 import sys
 
-from config import ConfigError, load_config, DATA_DIR, LOG_DIR
-from risk_manager import RiskManager
+from config import DATA_DIR, LOG_DIR, ConfigError, load_config
 from exchange_client import ExchangeClient
-from trade_engine import TradeEngine
-from telegram_listener import run
 from journal import SignalJournal
+from risk_manager import RiskManager
+from telegram_listener import run
+from trade_engine import TradeEngine
 
 os.makedirs(LOG_DIR, exist_ok=True)
 os.makedirs(DATA_DIR, exist_ok=True)

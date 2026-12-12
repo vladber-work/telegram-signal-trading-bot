@@ -6,6 +6,7 @@ so you do not have to hunt for them across the code.
 """
 import os
 from dataclasses import dataclass, field
+
 from dotenv import load_dotenv
 
 load_dotenv()

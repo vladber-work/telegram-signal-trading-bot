@@ -6,10 +6,11 @@ slightly between ccxt versions. Before using it with real money, always verify
 on testnet that the order really places the SL and TP: do not rely on the code
 alone, check it with your own eyes in the exchange UI.
 """
+import logging
 import re
 import time
+
 import ccxt
-import logging
 
 logger = logging.getLogger("exchange_client")
 

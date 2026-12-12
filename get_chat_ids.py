@@ -10,9 +10,10 @@ This is the same account that the bot will use to listen to the channel.
 """
 import asyncio
 import os
+
+from dotenv import load_dotenv
 from telethon import TelegramClient
 from telethon.tl.functions.channels import GetForumTopicsRequest
-from dotenv import load_dotenv
 
 load_dotenv()
 

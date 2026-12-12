@@ -6,8 +6,8 @@ regular expressions are tailored to it. If the channel changes its format, the p
 simply stops matching and silently ignores the messages
 (this is safer than crashing or opening a trade from wrongly parsed data).
 """
-import re
 import hashlib
+import re
 from dataclasses import dataclass, field
 
 # Number: integer part, optional fraction, optional exponent (5.37e-06)

@@ -230,7 +230,7 @@ def build_workbook(closings: list[dict], positions: list[dict], days: int,
         _put(ws_pos, r, 10, p["path"])
         r += 1
     pos_last = max(5, r - 1)
-    for col, w in zip("ABCDEFGHIJ", (14, 17, 17, 10, 14, 14, 16, 15, 11, 38)):
+    for col, w in zip("ABCDEFGHIJ", (14, 17, 17, 10, 14, 14, 16, 15, 11, 38), strict=True):
         ws_pos.column_dimensions[col].width = w
     ws_pos.freeze_panes = "A5"
 
@@ -255,7 +255,7 @@ def build_workbook(closings: list[dict], positions: list[dict], days: int,
         _put(ws_cl, r, 11, c["time"].date(), "yyyy-mm-dd")
         r += 1
     cl_last = max(5, r - 1)
-    for col, w in zip("ABCDEFGHIJK", (17, 14, 14, 14, 14, 16, 15, 32, 17, 16, 12)):
+    for col, w in zip("ABCDEFGHIJK", (17, 14, 14, 14, 14, 16, 15, 32, 17, 16, 12), strict=True):
         ws_cl.column_dimensions[col].width = w
     ws_cl.freeze_panes = "A5"
 
@@ -357,7 +357,7 @@ def build_workbook(closings: list[dict], positions: list[dict], days: int,
         ws_sum.row_dimensions[r].height = 28
         r += 1
 
-    for col, w in zip("ABC", (38, 18, 48)):
+    for col, w in zip("ABC", (38, 18, 48), strict=True):
         ws_sum.column_dimensions[col].width = w
 
     for sheet in wb.worksheets:

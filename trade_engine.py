@@ -3,14 +3,14 @@ This is where a signal turns into action: duplicate and risk-limit checks,
 position sizing and the exchange call (or just a log line in DRY_RUN).
 """
 import asyncio
-import time
 import logging
+import time
 from datetime import date
 
 from config import Config
-from signal_parser import TradeSignal, to_ccxt_symbol, validate_signal
-from risk_manager import RiskManager
 from exchange_client import ExchangeClient
+from risk_manager import RiskManager
+from signal_parser import TradeSignal, to_ccxt_symbol, validate_signal
 
 # Default multiplier when no exchange is connected (pure offline DRY_RUN)
 # and there is nobody to ask for the real ticker name. In that case the

@@ -1,0 +1,11 @@
+[tool.ruff.lint]
+# Basic errors, unused/undefined names, import order, likely bugs.
+select = ["E4", "E7", "E9", "F", "I", "B"]
+
+[tool.mypy]
+# Also check the bodies of functions without type hints.
+check_untyped_defs = true
+# ccxt, telethon and openpyxl are checked only as far as they ship type information.
+ignore_missing_imports = true
+# Tests use fakes and skip None checks on purpose.
+exclude = ["^tests/", "^venv/", "^\\.venv/"]

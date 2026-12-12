@@ -14,9 +14,9 @@ The bot will not crash: it keeps the rows in memory and appends them once the fi
 is free again. It is still easier to copy the file and open the copy.
 """
 import csv
+import logging
 import os
 import time
-import logging
 from datetime import datetime
 
 logger = logging.getLogger("journal")

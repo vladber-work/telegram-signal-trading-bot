@@ -8,13 +8,14 @@ Telegram app itself. After that a session file (*.session) is created.
 """
 import logging
 import os
+
 from telethon import TelegramClient, events
 
-from config import Config, Source, DATA_DIR
+from config import DATA_DIR, Config, Source
 from journal import SignalJournal
+from observer import OBSERVE_PARSERS, Observer
 from signal_parser import parse_new_signal, parse_new_signal_alt, parse_status_event
 from trade_engine import TradeEngine
-from observer import Observer, OBSERVE_PARSERS
 
 logger = logging.getLogger("telegram_listener")
 

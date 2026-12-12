@@ -5,6 +5,7 @@ it makes the logic easier to test and easier to review before trusting it
 with real money.
 """
 from dataclasses import dataclass
+
 from config import Config
 
 # Liquidation must be noticeably FARTHER than the stop-loss. Otherwise the position is

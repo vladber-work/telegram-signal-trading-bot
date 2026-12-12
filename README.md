@@ -150,6 +150,8 @@ python report.py --since "2026-10-06 21:25"
 ```bash
 pip install -r requirements-dev.txt
 pytest
+ruff check .
+mypy .
 ```
 
 The tests cover settings validation, the signal parsers, position sizing and leverage limits, and the backtester

@@ -25,5 +25,7 @@ This is a portfolio project: the goal is clean, tested engineering, not more pro
 pip install -r requirements-dev.txt
 pytest                                                  # all tests
 pytest tests/test_risk_manager.py                       # one file
+ruff check .                                            # lint (--fix sorts imports)
+mypy .                                                  # types
 python backtest.py --journal data/observe_journal.csv   # public market data only, no keys
 ```

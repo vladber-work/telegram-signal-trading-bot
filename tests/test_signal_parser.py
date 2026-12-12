@@ -1,9 +1,13 @@
 """Tests for the Telegram message parsers. All messages are synthetic examples of the formats."""
-from signal_parser import (
-    parse_new_signal, parse_new_signal_alt, parse_status_event, validate_signal,
-    to_ccxt_symbol, TradeSignal,
-)
 from observer import parse_hashtag_signal, parse_plain_signal
+from signal_parser import (
+    TradeSignal,
+    parse_new_signal,
+    parse_new_signal_alt,
+    parse_status_event,
+    to_ccxt_symbol,
+    validate_signal,
+)
 
 PRIMARY = """Signal ID: 12345
 #SOLUSDT

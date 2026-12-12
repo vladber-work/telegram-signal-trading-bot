@@ -43,7 +43,7 @@ DEDUP_MIN = 15           # the same signal (coin + direction) within 15 min is a
 
 # Rules for signals without targets:
 # (name, stop %, targets in % from entry, size fractions, breakeven after TP1)
-FIXED_RULES = [
+FIXED_RULES: list[tuple[str, float, list[float], list[float], bool]] = [
     ("Stop 3%, targets 1.5/3/5/8%", 3, [1.5, 3, 5, 8], [.25, .25, .25, .25], True),
     ("Stop 5%, targets 2.5/5/8/12%", 5, [2.5, 5, 8, 12], [.25, .25, .25, .25], True),
     ("Stop 8%, targets 4/8/12/20%", 8, [4, 8, 12, 20], [.25, .25, .25, .25], True),
@@ -59,7 +59,8 @@ def load_signals(path):
     """Reads signal rows from a journal, skipping non-signals and duplicates."""
     with open(path, encoding="utf-8-sig") as f:
         rows = list(csv.DictReader(f))
-    out, last = [], {}
+    out: list[dict] = []
+    last: dict[tuple, datetime] = {}
     for r in rows:
         if r["event"] != "signal" or not r["bybit_symbol"] or not r["bybit_price"]:
             continue
@@ -95,17 +96,17 @@ def simulate(direction, entry, sl_pct, tp_prices, fractions, breakeven, candles)
     sgn = 1 if direction == "long" else -1
     stop = entry * (1 - sgn * sl_pct / 100)
     remaining, realized, hit, mae = 1.0, 0.0, 0, 0.0
-    for i, (ts, o, h, l, c, *_) in enumerate(candles):
-        adverse = (entry - l) / entry if sgn > 0 else (h - entry) / entry
+    for i, (_ts, _open, high, low, *_) in enumerate(candles):
+        adverse = (entry - low) / entry if sgn > 0 else (high - entry) / entry
         mae = max(mae, adverse * 100)
-        stop_hit = (l <= stop) if sgn > 0 else (h >= stop)
+        stop_hit = (low <= stop) if sgn > 0 else (high >= stop)
         if stop_hit:
             realized += remaining * sgn * (stop - entry) / entry
             outcome = "stop" if hit == 0 else ("breakeven" if breakeven else "stop after target")
             return realized, outcome, hit, mae, i / 60, True
         while hit < len(tp_prices):
             tp = tp_prices[hit]
-            if (h >= tp) if sgn > 0 else (l <= tp):
+            if (high >= tp) if sgn > 0 else (low <= tp):
                 realized += fractions[hit] * sgn * (tp - entry) / entry
                 remaining -= fractions[hit]
                 hit += 1
