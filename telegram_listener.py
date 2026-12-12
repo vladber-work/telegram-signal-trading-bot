@@ -44,7 +44,7 @@ def register_handlers(client: TelegramClient, cfg: Config, engine: TradeEngine,
                       journal: SignalJournal) -> None:
     sources: list[Source] = cfg.get_sources()
     chat_ids = sorted({s.chat_id for s in sources})
-    observer = Observer(getattr(engine, "exchange", None),
+    observer = Observer(engine.market,
                         os.path.join(DATA_DIR, "observe_journal.csv"))
 
     async def dispatch_status(source: Source, ev) -> None:

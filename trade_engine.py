@@ -9,7 +9,7 @@ import time
 from datetime import date
 
 from config import Config
-from exchange_client import ExchangeClient
+from exchange_client import ExchangeClient, MarketData
 from risk_manager import RiskManager
 from signal_parser import TradeSignal, to_ccxt_symbol, validate_signal
 from state import StateStore
@@ -24,15 +24,19 @@ logger = logging.getLogger("trade_engine")
 RECONCILE_MIN_INTERVAL = 10   # sec: at most one reconciliation with the exchange per 10 seconds
 NEW_POSITION_GRACE = 60       # sec: a just-opened position is not treated as "vanished"
 BREAKEVEN_MAX_ATTEMPTS = 5     # attempts to move the stop to breakeven
+DRY_RUN_BALANCE = 1000.0    # USDT, made up
 DEDUP_WINDOW_SECONDS = 300  # ignore a repeat of the same signal within 5 minutes
 
 
 class TradeEngine:
     def __init__(self, cfg: Config, risk_manager: RiskManager, exchange: ExchangeClient | None,
-                 state: StateStore | None = None):
+                 state: StateStore | None = None, market: MarketData | None = None):
+        if cfg.dry_run and exchange:
+            raise ValueError("A dry run must not get a client that can trade")
         self.cfg = cfg
         self.risk = risk_manager
-        self.exchange = exchange  # None if DRY_RUN and no exchange is connected at all
+        self.exchange = exchange          # account and orders; None in a dry run
+        self.market = exchange or market  # prices and lot sizes; None if Bybit is not reachable
 
         self._last_reconcile: float = 0.0
         self._tp_monitor_failing: bool = False
@@ -264,11 +268,11 @@ class TradeEngine:
             self.reconcile_positions()
 
         # Find the correct ticker on the exchange and the lot multiplier (see resolve_market).
-        # Without a connected exchange (pure offline DRY_RUN) the multiplier cannot be
+        # Without market data (offline DRY_RUN) the multiplier cannot be
         # guessed: 1 is used with an explicit warning in the log.
-        if self.exchange:
+        if self.market:
             try:
-                ccxt_symbol, multiplier = self.exchange.resolve_market(signal.symbol)
+                ccxt_symbol, multiplier = self.market.resolve_market(signal.symbol)
             except ValueError as e:
                 logger.error("Could not map ticker %s to the exchange: %s", signal.symbol, e)
                 return
@@ -294,9 +298,9 @@ class TradeEngine:
         exchange_entry_low = signal.entry_low * multiplier
         exchange_entry_high = signal.entry_high * multiplier
 
-        if self.exchange:
+        if self.market:
             try:
-                current_price = self.exchange.get_current_price(ccxt_symbol)
+                current_price = self.market.get_current_price(ccxt_symbol)
             except Exception as e:
                 self._skip_until_repeated(signal, e)
                 return
@@ -324,8 +328,7 @@ class TradeEngine:
                 "is still valid. Assuming it is.", signal.symbol,
             )
 
-        # Get the balance. In DRY_RUN without a real exchange connection a
-        # placeholder is used so the sizing logic can still be checked.
+        # Get the balance. A dry run has no account, so it uses a made-up balance.
         if self.exchange:
             try:
                 balance = self.exchange.get_usdt_balance()
@@ -333,7 +336,7 @@ class TradeEngine:
                 self._skip_until_repeated(signal, e)
                 return
         else:
-            balance = 1000.0  # virtual balance for testing DRY_RUN without exchange keys
+            balance = DRY_RUN_BALANCE
 
         daily_pnl_pct = self._daily_pnl_pct(balance)
         logger.info(
@@ -404,9 +407,9 @@ class TradeEngine:
 
         # Not enough room for TPs (coarse size step on BTC/ETH): the position would get
         # only one or two TPs while the stop is several times farther: a bad trade. Do not enter.
-        if self.exchange and self.cfg.min_tp_legs > 1:
+        if self.market and self.cfg.min_tp_legs > 1:
             need = min(self.cfg.min_tp_legs, len(exchange_targets))
-            fits = self.exchange.count_tp_legs(ccxt_symbol, exchange_quantity, len(exchange_targets))
+            fits = self.market.count_tp_legs(ccxt_symbol, exchange_quantity, len(exchange_targets))
             if fits < need:
                 logger.warning(
                     "Signal for %s skipped: with the exchange's minimum size step the position "
@@ -423,9 +426,10 @@ class TradeEngine:
                 for i, t in enumerate(exchange_targets)
             )
             logger.info(
-                "[DRY_RUN] Would open %s (%s) %s: size=%.6g (in real tokens=%.6g), "
+                "[DRY_RUN] Would open %s (%s) %s at about %.8g: size=%.6g (in real tokens=%.6g), "
                 "leverage=%sx, margin=%.2f USDT, SL=%.8g, lot multiplier=%s | %s",
-                ccxt_symbol, signal.symbol, signal.direction, exchange_quantity, sizing.quantity,
+                ccxt_symbol, signal.symbol, signal.direction, entry_price * multiplier,
+                exchange_quantity, sizing.quantity,
                 sizing.leverage_used, sizing.margin_required, exchange_stop_loss,
                 multiplier, targets_str,
             )

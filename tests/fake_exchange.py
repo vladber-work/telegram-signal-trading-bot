@@ -189,10 +189,16 @@ def make_client(fake):
     return client
 
 
-def make_engine(fake, *args):
-    cfg = SimpleNamespace(
+def make_config(**overrides):
+    values = dict(
         dry_run=False, risk_per_trade_pct=1, max_concurrent_positions=3, max_leverage=5,
         max_daily_loss_pct=5, auto_close_on_opposite=True, move_to_breakeven_on_tp1=True,
         entry_zone_tolerance_pct=0.3, max_signal_age_sec=120, min_tp_legs=1,
+        cancel_close_window_sec=600, tp_monitor_interval_sec=30, time_resync_interval_sec=600,
         entry_mode="market", entry_limit_timeout_sec=3)
+    return SimpleNamespace(**{**values, **overrides})
+
+
+def make_engine(fake, *args):
+    cfg = make_config()
     return TradeEngine(cfg, RiskManager(cfg), make_client(fake), *args)

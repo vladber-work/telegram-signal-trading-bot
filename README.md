@@ -41,8 +41,11 @@ Built with **Python 3, asyncio, Telethon, ccxt, openpyxl, pytest**.
 - **State that survives a restart** (SQLite): handled messages, so that a repeated or edited signal is not
   traded twice; the initial size and source of each position; the start-of-day balance for the daily loss
   limit. The exchange stays the source of truth for what is open. A dry run keeps its state in memory only.
+- **Dry run on real prices**: checks signals against public Bybit prices and lot sizes without API keys.
+  In this mode the bot gets a client that has no methods for placing orders.
 - **Observe mode**: records signals from sources that are not traded (e.g. messages without a
-  stop-loss) together with the Bybit price at that moment.
+  stop-loss) together with the Bybit price at that moment. On testnet these are testnet prices, so record
+  signals for the backtester in a dry run or on mainnet.
 - **Backtester**: replays recorded signals on Bybit 1-minute candles under several stop/target rule
   sets, results in R (units of risk), fees included. Needs no API keys.
 - **Reporting**: exports Bybit Closed P&L to an Excel workbook with formulas (per position, per close,
@@ -84,7 +87,7 @@ Built with **Python 3, asyncio, Telethon, ccxt, openpyxl, pytest**.
 | `trade_engine.py` | Turns signals into actions, tracks positions, breakeven, reversals |
 | `state.py` | SQLite storage for the state that must survive a restart |
 | `risk_manager.py` | Position sizing and leverage limits |
-| `exchange_client.py` | Thin ccxt wrapper for Bybit perpetual futures |
+| `exchange_client.py` | ccxt wrapper for Bybit: `MarketData` (public, read-only) and `ExchangeClient` (orders) |
 | `observer.py` | Observe-only sources and their journal |
 | `backtest.py` | Signal replay on 1-minute candles |
 | `report.py` | Excel P&L report from Bybit Closed P&L |
@@ -114,11 +117,15 @@ The configuration ships in the safest mode: `DRY_RUN=true`, `BYBIT_TESTNET=true`
 at startup: a typo such as `DRY_RUN=ture` or an out-of-range number stops the bot with an error, and an empty
 value means the default.
 
-**1. Dry run** (no exchange connection, only logs what the bot would do):
+**1. Dry run** (public Bybit prices, no API keys, only logs what the bot would do):
 
 ```bash
 python main.py
 ```
+
+A dry run uses a made-up balance of 1000 USDT and does not simulate fills: a position disappears only when
+the channel reports that it is closed. If Bybit is not reachable (it blocks some countries), the dry run
+continues offline without the entry-zone and lot-size checks and says so in the log.
 
 **2. Bybit testnet** (fake money): create a key on <https://testnet.bybit.com>, then in `.env`:
 
@@ -166,8 +173,8 @@ mypy .
 The tests cover settings validation, the signal parsers, position sizing and leverage limits, and the backtester
 (including an end-to-end run with a fake public-data client, without network or API keys).
 Order execution is tested against an in-memory exchange with lost requests, lost responses and failed
-lookups. Restarts are simulated by starting a new engine on the same database. Not covered
-yet: routing of observe-only sources in the listener.
+lookups. Restarts are simulated by starting a new engine on the same database.
+The new order execution and the dry run on live prices have not been verified against the real Bybit API yet.
 
 ## Results
 

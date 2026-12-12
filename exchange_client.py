@@ -48,60 +48,18 @@ _MULT_PREFIX = re.compile(r"^10{3,}(?=[A-Z])")
 _MULT_SUFFIX = re.compile(r"(?<=[A-Z])10{3,}$")
 
 
-class ExchangeClient:
-    def __init__(self, api_key: str, api_secret: str, testnet: bool):
-        self.exchange = ccxt.bybit({
-            "apiKey": api_key,
-            "secret": api_secret,
-            "options": {
-                "defaultType": "swap",  # perpetual futures
-                # Bybit signs requests with a timestamp and rejects them when the
-                # clocks are out of sync (ccxt.InvalidNonce). These two options
-                # make ccxt compute the difference between the local clock and
-                # the exchange server itself and account for it, instead of
-                # relying on the accuracy of the system clock.
-                "adjustForTimeDifference": True,
-                "recvWindow": 10000,
-            },
-        })
-        if testnet:
-            self.exchange.set_sandbox_mode(True)
-        # First get the clock difference (a public, unsigned request), and only then
-        # load markets: load_markets() makes a SIGNED request, and if the local clock
-        # runs more than a second ahead, Bybit answers InvalidNonce. The order used to be
-        # reversed, and the bot could not start with even a small clock drift.
-        for attempt in range(1, 4):
-            try:
-                self.exchange.load_time_difference()
-                self.exchange.load_markets()
-                break
-            except ccxt.InvalidNonce as e:
-                if attempt == 3:
-                    raise
-                logger.warning(
-                    "Bybit rejected the request time (attempt %d of 3): %s. Recomputing "
-                    "the clock difference and retrying. If it keeps happening, sync the "
-                    "system clock.", attempt, e,
-                )
-                time.sleep(1)
-        self.refresh_time_difference()
+class MarketData:
+    """
+    Public market data only: markets, prices, lot sizes. No API keys are used, and there are
+    no methods that could place an order. This is all a dry run gets.
 
-    def refresh_time_difference(self) -> None:
-        """Recomputes the difference between the local clock and the exchange and shifts the
-        request timestamp back by TIME_SAFETY_MARGIN_MS. Called at startup and then periodically:
-        the system clock drifts over time, while ccxt computes the difference only once."""
-        opts = self.exchange.options
-        old = opts.get("timeDifference") or 0
-        try:
-            self.exchange.load_time_difference()
-        except Exception as e:
-            logger.warning("Could not recompute the clock difference with the exchange: %s", e)
-            return
-        opts["timeDifference"] = (opts.get("timeDifference") or 0) + TIME_SAFETY_MARGIN_MS
-        new = opts["timeDifference"]
-        if abs(new - old) > 500:
-            logger.info("Clock offset updated: %d ms -> %d ms (local clock "
-                        "relative to the exchange)", old, new)
+    Always mainnet: the signals are about mainnet prices, testnet ones differ.
+    """
+    exchange: ccxt.bybit
+
+    def __init__(self):
+        self.exchange = ccxt.bybit({"options": {"defaultType": "swap"}})
+        self.exchange.load_markets()
 
     @staticmethod
     def _retry(request, *args, **kwargs):
@@ -156,6 +114,93 @@ class ExchangeClient:
             f"No Bybit market found under any of the variants: {', '.join(tried)}. {hint}"
         )
 
+    def get_current_price(self, symbol: str) -> float:
+        """Current price (last trade) for a symbol, used to check whether the price
+        has left the entry zone by the time the signal is processed."""
+        ticker = self._retry(self.exchange.fetch_ticker, symbol)
+        return float(ticker["last"])
+
+    def count_tp_legs(self, symbol: str, quantity: float, n_targets: int) -> int:
+        """How many TP orders will fit into a position of the planned size BEFORE entry.
+        The size is first rounded to the exchange step (as with a real order),
+        then the number of targets is reduced until a share no longer rounds to zero.
+        0 means a position of this size cannot be opened at all."""
+        try:
+            planned = float(self.exchange.amount_to_precision(symbol, quantity))
+        except ccxt.BaseError:
+            return 0
+        if planned <= 0:
+            return 0
+        n = max(1, n_targets)
+        while n > 1 and not self._leg_fits(symbol, planned / n):
+            n -= 1
+        return n
+
+    def _leg_fits(self, symbol: str, qty: float) -> bool:
+        """Whether the exchange accepts an order of this size (after rounding to the step)."""
+        try:
+            return float(self.exchange.amount_to_precision(symbol, qty)) > 0
+        except ccxt.BaseError:
+            return False
+
+
+class ExchangeClient(MarketData):
+    """Adds the account and orders. Needs API keys, never created in a dry run."""
+
+    def __init__(self, api_key: str, api_secret: str, testnet: bool):
+        self.exchange = ccxt.bybit({
+            "apiKey": api_key,
+            "secret": api_secret,
+            "options": {
+                "defaultType": "swap",  # perpetual futures
+                # Bybit signs requests with a timestamp and rejects them when the
+                # clocks are out of sync (ccxt.InvalidNonce). These two options
+                # make ccxt compute the difference between the local clock and
+                # the exchange server itself and account for it, instead of
+                # relying on the accuracy of the system clock.
+                "adjustForTimeDifference": True,
+                "recvWindow": 10000,
+            },
+        })
+        if testnet:
+            self.exchange.set_sandbox_mode(True)
+        # First get the clock difference (a public, unsigned request), and only then
+        # load markets: load_markets() makes a SIGNED request, and if the local clock
+        # runs more than a second ahead, Bybit answers InvalidNonce. The order used to be
+        # reversed, and the bot could not start with even a small clock drift.
+        for attempt in range(1, 4):
+            try:
+                self.exchange.load_time_difference()
+                self.exchange.load_markets()
+                break
+            except ccxt.InvalidNonce as e:
+                if attempt == 3:
+                    raise
+                logger.warning(
+                    "Bybit rejected the request time (attempt %d of 3): %s. Recomputing "
+                    "the clock difference and retrying. If it keeps happening, sync the "
+                    "system clock.", attempt, e,
+                )
+                time.sleep(1)
+        self.refresh_time_difference()
+
+    def refresh_time_difference(self) -> None:
+        """Recomputes the difference between the local clock and the exchange and shifts the
+        request timestamp back by TIME_SAFETY_MARGIN_MS. Called at startup and then periodically:
+        the system clock drifts over time, while ccxt computes the difference only once."""
+        opts = self.exchange.options
+        old = opts.get("timeDifference") or 0
+        try:
+            self.exchange.load_time_difference()
+        except Exception as e:
+            logger.warning("Could not recompute the clock difference with the exchange: %s", e)
+            return
+        opts["timeDifference"] = (opts.get("timeDifference") or 0) + TIME_SAFETY_MARGIN_MS
+        new = opts["timeDifference"]
+        if abs(new - old) > 500:
+            logger.info("Clock offset updated: %d ms -> %d ms (local clock "
+                        "relative to the exchange)", old, new)
+
     def ensure_isolated_margin(self, symbol: str) -> None:
         """
         Tries to switch the account to isolated margin mode.
@@ -181,12 +226,6 @@ class ExchangeClient:
                 "Check and switch it manually in the exchange account settings, "
                 "otherwise positions will be opened with Cross margin.", e,
             )
-
-    def get_current_price(self, symbol: str) -> float:
-        """Current price (last trade) for a symbol, used to check whether the price
-        has left the entry zone by the time the signal is processed."""
-        ticker = self._retry(self.exchange.fetch_ticker, symbol)
-        return float(ticker["last"])
 
     def get_open_positions_info(self) -> list[dict]:
         """
@@ -573,29 +612,6 @@ class ExchangeClient:
                            symbol, e, filled)
             return filled
         return None if rest is None else filled + rest
-
-    def count_tp_legs(self, symbol: str, quantity: float, n_targets: int) -> int:
-        """How many TP orders will fit into a position of the planned size BEFORE entry.
-        The size is first rounded to the exchange step (as with a real order),
-        then the number of targets is reduced until a share no longer rounds to zero.
-        0 means a position of this size cannot be opened at all."""
-        try:
-            planned = float(self.exchange.amount_to_precision(symbol, quantity))
-        except ccxt.BaseError:
-            return 0
-        if planned <= 0:
-            return 0
-        n = max(1, n_targets)
-        while n > 1 and not self._leg_fits(symbol, planned / n):
-            n -= 1
-        return n
-
-    def _leg_fits(self, symbol: str, qty: float) -> bool:
-        """Whether the exchange accepts an order of this size (after rounding to the step)."""
-        try:
-            return float(self.exchange.amount_to_precision(symbol, qty)) > 0
-        except ccxt.BaseError:
-            return False
 
     def cancel_all_open_orders(self, symbol: str) -> None:
         """Cancels the remaining (not yet triggered) TP orders for a symbol.
