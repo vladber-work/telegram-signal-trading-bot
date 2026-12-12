@@ -99,13 +99,15 @@ def register_handlers(client: TelegramClient, cfg: Config, engine: TradeEngine,
             signal = SIGNAL_PARSERS[source.parser](text)
             if signal:
                 journal.log_signal(source.name, source.mode, signal)
+                msg = event.message
+                message_key = f"{event.chat_id}:{msg.id}"
                 if source.mode == "trade":
-                    msg = event.message
-                    stamp = getattr(msg, "edit_date", None) or msg.date
-                    received_at = stamp.timestamp() if stamp else None
-                    await engine.handle_new_signal(signal, source.name, received_at)
+                    # The age counts from the first publication. Counting from the edit would make
+                    # an hours-old signal look fresh as soon as the channel touches the message.
+                    received_at = msg.date.timestamp() if msg.date else None
+                    await engine.handle_new_signal(signal, source.name, received_at, message_key)
                 else:
-                    engine.observe_signal(signal, source.name)
+                    engine.observe_signal(signal, source.name, message_key)
                 return
 
         # Status message (the format is shared by channels; if several sources

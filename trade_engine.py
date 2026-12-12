@@ -4,6 +4,7 @@ position sizing and the exchange call (or just a log line in DRY_RUN).
 """
 import asyncio
 import logging
+import sqlite3
 import time
 from datetime import date
 
@@ -11,6 +12,7 @@ from config import Config
 from exchange_client import ExchangeClient
 from risk_manager import RiskManager
 from signal_parser import TradeSignal, to_ccxt_symbol, validate_signal
+from state import StateStore
 
 # Default multiplier when no exchange is connected (pure offline DRY_RUN)
 # and there is nobody to ask for the real ticker name. In that case the
@@ -26,23 +28,30 @@ DEDUP_WINDOW_SECONDS = 300  # ignore a repeat of the same signal within 5 minute
 
 
 class TradeEngine:
-    def __init__(self, cfg: Config, risk_manager: RiskManager, exchange: ExchangeClient | None):
+    def __init__(self, cfg: Config, risk_manager: RiskManager, exchange: ExchangeClient | None,
+                 state: StateStore | None = None):
         self.cfg = cfg
         self.risk = risk_manager
         self.exchange = exchange  # None if DRY_RUN and no exchange is connected at all
 
         self._last_reconcile: float = 0.0
         self._tp_monitor_failing: bool = False
-        self._recent_signals: dict[str, float] = {}   # dedup_key -> timestamp
-        self._open_positions: dict[str, dict] = {}      # symbol -> {"direction", "entry_price"}
-        self._day: date = date.today()
-        self._start_of_day_balance: float | None = None
-        self._daily_realized_pnl: float = 0.0
+        self._state = state or StateStore()      # in memory only, unless a file is given
+        self._open_positions: dict[str, dict] = self._state.load_positions()   # by symbol
+
+    def _save_positions(self) -> None:
+        """Called after every change of _open_positions. An error is only logged: the order has
+        already been sent by then, and after a restart the exchange is checked anyway."""
+        try:
+            self._state.save_positions(self._open_positions)
+        except sqlite3.Error as e:
+            logger.error("Could not save the positions to the state database: %s", e)
 
     def reconcile_positions(self) -> None:
         """
         Brings the bot's memory in line with the real positions on the exchange:
         - adds positions missing from memory (after a restart, manual trades);
+        - corrects positions whose direction or size was changed on the exchange by someone else;
         - removes positions that no longer exist on the exchange: closed by the stop, TPs or
           LIQUIDATION. The channel never reports a liquidation, so without this check a
           "dead" position stays in memory, takes a MAX_CONCURRENT_POSITIONS slot
@@ -67,12 +76,18 @@ class TradeEngine:
         for pos in real_positions:
             symbol = f"{pos['symbol_no_usdt']}USDT"
             real_symbols.add(symbol)
-            if symbol in self._open_positions:
+            known = self._open_positions.get(symbol)
+            if known and known["direction"] == pos["direction"]:
+                # A smaller size is normal (filled take-profits): the initial one is kept,
+                # it is how the bot notices that TP1 has been reached.
+                if pos["quantity"] > known["exchange_quantity"] * 1.001:   # not a rounding error
+                    logger.warning("Position %s is larger on the exchange than expected: %.8g, not %.8g",
+                                   symbol, pos["quantity"], known["exchange_quantity"])
+                    known["exchange_quantity"] = pos["quantity"]
                 continue
             self._open_positions[symbol] = {
                 "direction": pos["direction"],
                 "entry_price": pos["entry_price"],   # already in exchange terms
-                "quantity": pos["quantity"],
                 "ccxt_symbol": pos["ccxt_symbol"],
                 "multiplier": 1,                        # entry_price is already in exchange terms
                 "exchange_quantity": pos["quantity"],
@@ -101,12 +116,13 @@ class TradeEngine:
                 self.exchange.cancel_all_open_orders(pos["ccxt_symbol"])
             except Exception as e:
                 logger.warning("Could not cancel the remaining orders for %s: %s", symbol, e)
+        self._save_positions()
 
     def sync_with_exchange(self) -> None:
         """
         Called once at startup (only with a real exchange connected,
-        not in DRY_RUN): picks up the already open positions and records the starting
-        balance as the base for the daily loss limit.
+        not in DRY_RUN): picks up the already open positions and, on the first start of
+        the day, records the balance as the base for the daily loss limit.
         """
         if not self.exchange or self.cfg.dry_run:
             return
@@ -114,8 +130,7 @@ class TradeEngine:
         self.reconcile_positions()
 
         try:
-            self._start_of_day_balance = self.exchange.get_usdt_balance()
-            self._day = date.today()
+            self._daily_pnl_pct(self.exchange.get_usdt_balance())
         except Exception as e:
             logger.warning("Could not record the day's starting balance: %s", e)
 
@@ -124,40 +139,25 @@ class TradeEngine:
             len(self._open_positions),
         )
 
-    def _is_duplicate(self, signal: TradeSignal) -> bool:
-        now = time.time()
-        key = signal.dedup_key
-        last_seen = self._recent_signals.get(key)
-        # drop old entries so the dict does not grow forever
-        self._recent_signals = {
-            k: t for k, t in self._recent_signals.items() if now - t < DEDUP_WINDOW_SECONDS
-        }
-        self._recent_signals[key] = now
-        return last_seen is not None and (now - last_seen) < DEDUP_WINDOW_SECONDS
+    def _is_duplicate(self, signal: TradeSignal, message_key: str | None) -> bool:
+        """Also marks the signal as handled. Survives a restart (see StateStore.claim_signal)."""
+        return not self._state.claim_signal(message_key, signal.dedup_key, time.time(), DEDUP_WINDOW_SECONDS)
 
     def _skip_until_repeated(self, signal: TradeSignal, error: Exception) -> None:
         """The exchange did not answer before any order was sent. The signal is forgotten by
         the duplicate filter, so that a repeat from the channel is handled as a new one."""
-        self._recent_signals.pop(signal.dedup_key, None)
+        self._state.release_signal(signal.dedup_key, time.time() - DEDUP_WINDOW_SECONDS)
         logger.error("Signal for %s not handled, no data from the exchange: %s. It will be "
                      "handled if the channel repeats it.", signal.symbol, error)
 
-    def _reset_day_if_needed(self, current_balance: float) -> None:
-        # The day's base balance is recorded on first use (otherwise on the
-        # start day it stays empty and the daily loss limit does not work at all)
-        # and when the date changes. The counter lives in memory: after a bot restart
-        # it starts over from the current balance.
-        today = date.today()
-        if today != self._day or self._start_of_day_balance is None:
-            self._day = today
-            self._start_of_day_balance = current_balance
-            self._daily_realized_pnl = 0.0
-
     def _daily_pnl_pct(self, current_balance: float) -> float:
-        if not self._start_of_day_balance:
+        """Change of the balance since the start of the day, in percent. The starting balance is
+        recorded on the first call of the day and kept in the state database, so a restart
+        does not reset the daily loss limit."""
+        start = self._state.start_balance(date.today().isoformat(), current_balance)
+        if not start:
             return 0.0
-        diff = current_balance - self._start_of_day_balance
-        return (diff / self._start_of_day_balance) * 100
+        return (current_balance - start) / start * 100
 
     @staticmethod
     def _owned_by(position: dict, source: str | None) -> bool:
@@ -193,11 +193,12 @@ class TradeEngine:
                 )
                 return
         self._open_positions.pop(signal.symbol, None)
+        self._save_positions()
 
-    def observe_signal(self, signal: TradeSignal, source: str) -> None:
+    def observe_signal(self, signal: TradeSignal, source: str, message_key: str | None = None) -> None:
         """Observe mode: no trading, only parse and log the signal's
         metrics (what a channel is evaluated by later)."""
-        if self._is_duplicate(signal):
+        if self._is_duplicate(signal, message_key):
             return
         reason = validate_signal(signal)
         if reason:
@@ -234,9 +235,11 @@ class TradeEngine:
         return False
 
     async def handle_new_signal(
-        self, signal: TradeSignal, source: str = "primary", received_at: float | None = None
+        self, signal: TradeSignal, source: str = "primary", received_at: float | None = None,
+        message_key: str | None = None,
     ) -> None:
-        if self._is_duplicate(signal):
+        """received_at: when the message was first posted. message_key: "chat_id:message_id"."""
+        if self._is_duplicate(signal, message_key):
             logger.info("Skipping a duplicate signal %s %s", signal.symbol, signal.direction)
             return
 
@@ -325,10 +328,9 @@ class TradeEngine:
         else:
             balance = 1000.0  # virtual balance for testing DRY_RUN without exchange keys
 
-        self._reset_day_if_needed(balance)
         daily_pnl_pct = self._daily_pnl_pct(balance)
         logger.info(
-            "Balance %.2f USDT (%+.2f%% since the start of the day/run), positions in memory: %d",
+            "Balance %.2f USDT (%+.2f%% since the start of the day), positions in memory: %d",
             balance, daily_pnl_pct, len(self._open_positions),
         )
 
@@ -448,13 +450,14 @@ class TradeEngine:
         self._open_positions[signal.symbol] = {
             "direction": signal.direction,
             "entry_price": signal.entry_mid,          # in real token units
-            "quantity": sizing.quantity,                # in real token units
             "ccxt_symbol": ccxt_symbol,
             "multiplier": multiplier,
             "exchange_quantity": exchange_quantity,     # in exchange units (lots)
+            "breakeven_done": False,
             "opened_at": time.time(),
             "source": source,
         }
+        self._save_positions()
 
     async def handle_position_closed(self, symbol_no_usdt: str, source: str | None = None) -> None:
         """
@@ -494,6 +497,7 @@ class TradeEngine:
                 return
 
         self._open_positions.pop(symbol, None)
+        self._save_positions()
         logger.info("Position %s fully closed: cancelling the remaining orders", symbol)
 
         if self.exchange and not self.cfg.dry_run:
@@ -553,6 +557,7 @@ class TradeEngine:
                     return
             self.exchange.cancel_all_open_orders(ccxt_symbol)
         self._open_positions.pop(symbol, None)
+        self._save_positions()
 
     async def handle_tp1_hit(self, symbol_no_usdt: str, source: str | None = None) -> None:
         """symbol_no_usdt comes as 'BTC' (without /USDT) from the channel text."""
@@ -622,6 +627,7 @@ class TradeEngine:
                     "stays under the original stop. It can be moved manually in the Bybit app.",
                     symbol, attempts,
                 )
+        self._save_positions()
 
     def check_tp_fills(self) -> None:
         """

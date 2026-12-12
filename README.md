@@ -34,9 +34,12 @@ Built with **Python 3, asyncio, Telethon, ccxt, openpyxl, pytest**.
   (not only on channel messages), stop never loosened, reversal on an opposite signal, closing a
   freshly opened position if the channel cancels the signal.
 - **Safety guards**: duplicate filter, entry-zone check, stale-signal check, max concurrent positions,
-  daily loss limit (kept in memory, so a restart resets it), an attempt to switch the account to
+  daily loss limit, an attempt to switch the account to
   isolated margin (only a warning is logged if it fails), reconciliation with the exchange after
   restarts, clock-drift compensation for signed requests.
+- **State that survives a restart** (SQLite): handled messages, so that a repeated or edited signal is not
+  traded twice; the initial size and source of each position; the start-of-day balance for the daily loss
+  limit. The exchange stays the source of truth for what is open. A dry run keeps its state in memory only.
 - **Observe mode**: records signals from sources that are not traded (e.g. messages without a
   stop-loss) together with the Bybit price at that moment.
 - **Backtester**: replays recorded signals on Bybit 1-minute candles under several stop/target rule
@@ -66,6 +69,7 @@ Built with **Python 3, asyncio, Telethon, ccxt, openpyxl, pytest**.
           ^
           |  every 30 s: TP-fill monitor + clock resync (trade_engine.run_monitor)
 
+ state.py     -> data/state_*.db           (handled signals, positions, start-of-day balance)
  journal.py   -> data/signals_journal.csv  (every signal and status update)
  report.py    -> statistics.xlsx           (Bybit Closed P&L, standalone)
 ```
@@ -77,6 +81,7 @@ Built with **Python 3, asyncio, Telethon, ccxt, openpyxl, pytest**.
 | `telegram_listener.py` | Telethon client, routes messages to parsers by chat/topic/author |
 | `signal_parser.py` | Parsers for new signals and channel status messages |
 | `trade_engine.py` | Turns signals into actions, tracks positions, breakeven, reversals |
+| `state.py` | SQLite storage for the state that must survive a restart |
 | `risk_manager.py` | Position sizing and leverage limits |
 | `exchange_client.py` | Thin ccxt wrapper for Bybit perpetual futures |
 | `observer.py` | Observe-only sources and their journal |
@@ -160,7 +165,8 @@ mypy .
 The tests cover settings validation, the signal parsers, position sizing and leverage limits, and the backtester
 (including an end-to-end run with a fake public-data client, without network or API keys).
 Order execution is tested against an in-memory exchange with lost requests, lost responses and failed
-lookups. The breakeven logic and the Telegram listener are not covered yet.
+lookups. Restarts are simulated by starting a new engine on the same database. Not covered
+yet: routing of observe-only sources in the listener and the request that moves the stop on the exchange.
 
 ## Results
 

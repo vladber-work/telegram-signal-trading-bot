@@ -7,6 +7,7 @@ from config import DATA_DIR, LOG_DIR, ConfigError, load_config
 from exchange_client import ExchangeClient
 from journal import SignalJournal
 from risk_manager import RiskManager
+from state import StateStore
 from telegram_listener import run
 from trade_engine import TradeEngine
 
@@ -44,7 +45,10 @@ async def main() -> None:
         logger.info("DRY_RUN is on: not connecting to the exchange, only logging actions.")
 
     risk_manager = RiskManager(cfg)
-    engine = TradeEngine(cfg, risk_manager, exchange)
+    # A dry run has no real positions to remember. Testnet and mainnet must never share state.
+    state_file = "state_testnet.db" if cfg.bybit_testnet else "state_mainnet.db"
+    state = StateStore(":memory:" if cfg.dry_run else os.path.join(DATA_DIR, state_file))
+    engine = TradeEngine(cfg, risk_manager, exchange, state)
     engine.sync_with_exchange()
 
     journal = SignalJournal(os.path.join(DATA_DIR, "signals_journal.csv"))

@@ -3,33 +3,24 @@
 Everything runs against FakeExchange: no network and no API keys.
 """
 import asyncio
-from types import SimpleNamespace
 
 import ccxt
 import pytest
-from fake_exchange import ALWAYS, LOST_REQUEST, LOST_RESPONSE, FakeClock, FakeExchange
+from fake_exchange import (
+    ALWAYS,
+    LOST_REQUEST,
+    LOST_RESPONSE,
+    SIGNAL,
+    FakeExchange,
+    make_client,
+    make_engine,
+)
 
 import exchange_client
-from exchange_client import ExchangeClient
-from risk_manager import RiskManager
 from signal_parser import TradeSignal
-from trade_engine import TradeEngine
 
 SYMBOL = "X/USDT:USDT"
 REJECTED = ccxt.InsufficientFunds("not enough balance")
-
-
-@pytest.fixture(autouse=True)
-def clock(monkeypatch):
-    fake_clock = FakeClock()
-    monkeypatch.setattr(exchange_client, "time", fake_clock)
-    return fake_clock
-
-
-def make_client(fake):
-    client = ExchangeClient.__new__(ExchangeClient)    # skip __init__: it connects to Bybit
-    client.exchange = fake
-    return client
 
 
 def open_long(fake, mode="market", quantity=1.0, targets=(105, 110), zone=(99, 101)):
@@ -237,18 +228,6 @@ def test_order_lookup_through_ccxt(bybit, monkeypatch):
 
 
 # ---------------------------------------------------------------- engine
-
-SIGNAL = TradeSignal("1", "XUSDT", "long", 99, 101, 5, 95, [105, 110])
-
-
-def make_engine(fake):
-    cfg = SimpleNamespace(
-        dry_run=False, risk_per_trade_pct=1, max_concurrent_positions=3, max_leverage=5,
-        max_daily_loss_pct=5, auto_close_on_opposite=True, move_to_breakeven_on_tp1=True,
-        entry_zone_tolerance_pct=0.3, max_signal_age_sec=120, min_tp_legs=1,
-        entry_mode="market", entry_limit_timeout_sec=3)
-    return TradeEngine(cfg, RiskManager(cfg), make_client(fake))
-
 
 @pytest.mark.parametrize("method", ["fetch_ticker", "fetch_balance"])
 def test_short_network_failure_does_not_lose_the_signal(method):

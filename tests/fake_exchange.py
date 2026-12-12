@@ -4,7 +4,14 @@ Failures are scripted per method: fake.fail["create_order"] = [LOST_RESPONSE, No
 the first call fails after the exchange has accepted the order and the second one works.
 ALWAYS as the last item repeats the failure before it forever.
 """
+from types import SimpleNamespace
+
 import ccxt
+
+from exchange_client import ExchangeClient
+from risk_manager import RiskManager
+from signal_parser import TradeSignal
+from trade_engine import TradeEngine
 
 LOST_REQUEST = "lost request"      # the request never reached the exchange
 LOST_RESPONSE = "lost response"    # the exchange did it, but the answer was lost
@@ -33,6 +40,7 @@ class FakeExchange:
         self.orders = []                # accepted orders
         self.requests = []              # client IDs of all create_order calls, also failed ones
         self.position = 0.0             # signed: + long, - short
+        self.balance = 1000.0
         self.fail = {}
         self.markets = {"X/USDT:USDT": {}}
 
@@ -119,13 +127,26 @@ class FakeExchange:
                           lambda: {"bid": self.price, "ask": self.price, "last": self.price})
 
     def fetch_balance(self):
-        return self._call("fetch_balance", lambda: {"USDT": {"free": 1000.0}})
+        return self._call("fetch_balance", lambda: {"USDT": {"free": self.balance}})
 
     def set_leverage(self, leverage, symbol):
         return self._call("set_leverage", lambda: None)
 
     def cancel_all_orders(self, symbol):
-        return self._call("cancel_all_orders", lambda: None)
+        def action():
+            for o in self.orders:
+                if o["status"] == "open":
+                    o["status"] = "canceled"
+        return self._call("cancel_all_orders", action)
+
+    # ---- things that happen on the exchange without the bot
+    def fill_take_profit(self, index):
+        order = self.take_profits[index]
+        self._fill(order, order["amount"])
+
+    def close_position(self):
+        """The stop-loss was hit. Reduce-only orders stay on the book."""
+        self.position = 0.0
 
     def amount_to_precision(self, symbol, amount):
         return f"{int(amount * 1000 + 1e-9) / 1000:.3f}"
@@ -138,3 +159,21 @@ class FakeExchange:
     @property
     def take_profits(self):
         return [o for o in self.orders if o["reduceOnly"]]
+
+
+SIGNAL = TradeSignal("1", "XUSDT", "long", 99, 101, 5, 95, [105, 110])
+
+
+def make_client(fake):
+    client = ExchangeClient.__new__(ExchangeClient)    # skip __init__: it connects to Bybit
+    client.exchange = fake
+    return client
+
+
+def make_engine(fake, *args):
+    cfg = SimpleNamespace(
+        dry_run=False, risk_per_trade_pct=1, max_concurrent_positions=3, max_leverage=5,
+        max_daily_loss_pct=5, auto_close_on_opposite=True, move_to_breakeven_on_tp1=True,
+        entry_zone_tolerance_pct=0.3, max_signal_age_sec=120, min_tp_legs=1,
+        entry_mode="market", entry_limit_timeout_sec=3)
+    return TradeEngine(cfg, RiskManager(cfg), make_client(fake), *args)
