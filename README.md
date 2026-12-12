@@ -101,7 +101,9 @@ cp .env.example .env              # Windows: copy .env.example .env
 
 ## Running
 
-The configuration ships in the safest mode: `DRY_RUN=true`, `BYBIT_TESTNET=true`.
+The configuration ships in the safest mode: `DRY_RUN=true`, `BYBIT_TESTNET=true`. Settings are validated
+at startup: a typo such as `DRY_RUN=ture` or an out-of-range number stops the bot with an error, and an empty
+value means the default.
 
 **1. Dry run** (no exchange connection, only logs what the bot would do):
 
@@ -149,7 +151,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The tests cover the signal parsers, position sizing and leverage limits, and the backtester
+The tests cover settings validation, the signal parsers, position sizing and leverage limits, and the backtester
 (including an end-to-end run with a fake public-data client, without network or API keys).
 The trade engine, the exchange client and the Telegram listener are not covered yet.
 

@@ -15,22 +15,70 @@ DATA_DIR = os.getenv("DATA_DIR", "data")   # signal journals
 LOG_DIR = os.getenv("LOG_DIR", "logs")     # bot.log
 
 
-def _get_bool(name: str, default: bool) -> bool:
-    value = os.getenv(name)
-    if value is None:
+class ConfigError(ValueError):
+    """A setting is missing or invalid. The bot must not start with it."""
+
+
+_TRUE = ("1", "true", "yes", "on")
+_FALSE = ("0", "false", "no", "off")
+
+
+def _raw(name: str) -> str:
+    """The variable without surrounding spaces; empty and unset are the same thing."""
+    return os.getenv(name, "").strip()
+
+
+def get_bool(name: str, default: bool) -> bool:
+    """Unknown values are an error, not False: a typo in DRY_RUN must never enable
+    live trading."""
+    value = _raw(name).lower()
+    if not value:
         return default
-    return value.strip().lower() in ("1", "true", "yes", "on")
+    if value in _TRUE:
+        return True
+    if value in _FALSE:
+        return False
+    raise ConfigError(f"{name} must be 'true' or 'false', not {value!r}")
 
 
-def _get_int(name: str, default: int) -> int:
-    value = os.getenv(name)
-    return int(value) if value else default
+def _get_number(name: str, default, cast, low: float, high: float):
+    value = _raw(name)
+    if not value:
+        return default
+    try:
+        number = cast(value)
+    except ValueError:
+        kind = "a whole number" if cast is int else "a number"
+        raise ConfigError(f"{name} must be {kind}, not {value!r}") from None
+    if not low <= number <= high:  # also rejects nan
+        raise ConfigError(f"{name} must be between {low} and {high}, not {value}")
+    return number
 
 
-def _get_float(name: str, default: float) -> float:
-    value = os.getenv(name)
-    return float(value) if value else default
+def _get_int(name: str, default: int, low: int, high: int) -> int:
+    return _get_number(name, default, int, low, high)
 
+
+def _get_float(name: str, default: float, low: float, high: float) -> float:
+    return _get_number(name, default, float, low, high)
+
+
+def _get_choice(name: str, default: str, choices: tuple[str, ...]) -> str:
+    value = _raw(name).lower() or default
+    if value not in choices:
+        raise ConfigError(f"{name} must be one of {', '.join(choices)}, not {value!r}")
+    return value
+
+
+def _get_id(name: str) -> int | None:
+    """Optional Telegram ID. The value is private, so it is not repeated in the error."""
+    value = _raw(name)
+    if not value:
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        raise ConfigError(f"{name} must be a whole number") from None
 
 @dataclass
 class Source:
@@ -82,87 +130,67 @@ class Config:
         return [Source("primary", "primary", self.telegram_channel_id, self.telegram_topic_id, "trade")]
 
 
-def _get_mode(name: str, default: str) -> str:
-    value = os.getenv(name, default).strip().lower() or default
-    if value not in ("trade", "observe"):
-        raise ValueError(f"{name} must be 'trade' or 'observe', not {value!r}")
-    return value
-
-
-def _get_entry_mode() -> str:
-    value = os.getenv("ENTRY_MODE", "market").strip().lower() or "market"
-    if value not in ("market", "limit"):
-        raise ValueError(f"ENTRY_MODE must be 'market' or 'limit', not {value!r}")
-    return value
-
-
 def load_config() -> Config:
-    channel_id_raw = os.getenv("TELEGRAM_CHANNEL_ID", "").strip()
-    topic_id_raw = os.getenv("TELEGRAM_TOPIC_ID", "").strip()
-
-    if not channel_id_raw:
-        raise ValueError(
+    channel_id = _get_id("TELEGRAM_CHANNEL_ID")
+    if channel_id is None:
+        raise ConfigError(
             "TELEGRAM_CHANNEL_ID is not set in .env. "
             "Run get_chat_ids.py to find the right value."
         )
 
+    day = 24 * 3600
     cfg = Config(
-        telegram_api_id=_get_int("TELEGRAM_API_ID", 0),
-        telegram_api_hash=os.getenv("TELEGRAM_API_HASH", ""),
-        telegram_phone=os.getenv("TELEGRAM_PHONE", ""),
-        telegram_channel_id=int(channel_id_raw),
-        telegram_topic_id=int(topic_id_raw) if topic_id_raw else None,
-        bybit_api_key=os.getenv("BYBIT_API_KEY", ""),
-        bybit_api_secret=os.getenv("BYBIT_API_SECRET", ""),
-        bybit_testnet=_get_bool("BYBIT_TESTNET", True),
-        dry_run=_get_bool("DRY_RUN", True),
-        risk_per_trade_pct=_get_float("RISK_PER_TRADE_PCT", 1.0),
-        max_concurrent_positions=_get_int("MAX_CONCURRENT_POSITIONS", 3),
-        max_leverage=_get_int("MAX_LEVERAGE", 5),
-        max_daily_loss_pct=_get_float("MAX_DAILY_LOSS_PCT", 5.0),
-        auto_close_on_opposite=_get_bool("AUTO_CLOSE_ON_OPPOSITE", True),
-        move_to_breakeven_on_tp1=_get_bool("MOVE_TO_BREAKEVEN_ON_TP1", True),
-        entry_zone_tolerance_pct=_get_float("ENTRY_ZONE_TOLERANCE_PCT", 0.3),
-        max_signal_age_sec=_get_int("MAX_SIGNAL_AGE_SEC", 120),
-        min_tp_legs=_get_int("MIN_TP_LEGS", 2),
-        cancel_close_window_sec=_get_int("CANCEL_CLOSE_WINDOW_SEC", 600),
-        tp_monitor_interval_sec=_get_int("TP_MONITOR_INTERVAL_SEC", 30),
-        time_resync_interval_sec=_get_int("TIME_RESYNC_INTERVAL_SEC", 600),
-        entry_mode=_get_entry_mode(),
-        entry_limit_timeout_sec=_get_int("ENTRY_LIMIT_TIMEOUT_SEC", 10),
+        telegram_api_id=_get_id("TELEGRAM_API_ID") or 0,
+        telegram_api_hash=_raw("TELEGRAM_API_HASH"),
+        telegram_phone=_raw("TELEGRAM_PHONE"),
+        telegram_channel_id=channel_id,
+        telegram_topic_id=_get_id("TELEGRAM_TOPIC_ID"),
+        bybit_api_key=_raw("BYBIT_API_KEY"),
+        bybit_api_secret=_raw("BYBIT_API_SECRET"),
+        bybit_testnet=get_bool("BYBIT_TESTNET", True),
+        dry_run=get_bool("DRY_RUN", True),
+        risk_per_trade_pct=_get_float("RISK_PER_TRADE_PCT", 1.0, 0.01, 10),
+        max_concurrent_positions=_get_int("MAX_CONCURRENT_POSITIONS", 3, 1, 100),
+        max_leverage=_get_int("MAX_LEVERAGE", 5, 1, 100),
+        max_daily_loss_pct=_get_float("MAX_DAILY_LOSS_PCT", 5.0, 0.1, 100),
+        auto_close_on_opposite=get_bool("AUTO_CLOSE_ON_OPPOSITE", True),
+        move_to_breakeven_on_tp1=get_bool("MOVE_TO_BREAKEVEN_ON_TP1", True),
+        entry_zone_tolerance_pct=_get_float("ENTRY_ZONE_TOLERANCE_PCT", 0.3, 0, 10),
+        # A lower bound of 0 below means that 0 switches the feature off
+        max_signal_age_sec=_get_int("MAX_SIGNAL_AGE_SEC", 120, 0, day),
+        min_tp_legs=_get_int("MIN_TP_LEGS", 2, 1, 20),
+        cancel_close_window_sec=_get_int("CANCEL_CLOSE_WINDOW_SEC", 600, 0, day),
+        tp_monitor_interval_sec=_get_int("TP_MONITOR_INTERVAL_SEC", 30, 0, day),
+        time_resync_interval_sec=_get_int("TIME_RESYNC_INTERVAL_SEC", 600, 0, day),
+        entry_mode=_get_choice("ENTRY_MODE", "market", ("market", "limit")),
+        entry_limit_timeout_sec=_get_int("ENTRY_LIMIT_TIMEOUT_SEC", 10, 1, 300),
     )
 
+    modes = ("trade", "observe")
     cfg.sources = [Source("primary", "primary", cfg.telegram_channel_id, cfg.telegram_topic_id,
-                          _get_mode("PRIMARY_MODE", "trade"))]
-    secondary_chat = os.getenv("SECONDARY_CHANNEL_ID", "").strip()
-    if secondary_chat:
-        secondary_topic = os.getenv("SECONDARY_TOPIC_ID", "").strip()
-        cfg.sources.append(Source(
-            "secondary", "secondary", int(secondary_chat),
-            int(secondary_topic) if secondary_topic else None,
-            _get_mode("SECONDARY_MODE", "observe"),
-        ))
+                          _get_choice("PRIMARY_MODE", "trade", modes))]
+    secondary_chat = _get_id("SECONDARY_CHANNEL_ID")
+    if secondary_chat is not None:
+        cfg.sources.append(Source("secondary", "secondary", secondary_chat,
+                                  _get_id("SECONDARY_TOPIC_ID"),
+                                  _get_choice("SECONDARY_MODE", "observe", modes)))
 
     # Observe-only sources (no trading): written to observe_journal.csv.
     # To disable a source, leave its chat ID empty in .env.
-    hashtag_chat = os.getenv("HASHTAG_CHANNEL_ID", "").strip()
-    if hashtag_chat:
-        hashtag_topic = os.getenv("HASHTAG_TOPIC_ID", "").strip()
-        cfg.sources.append(Source("hashtag", "hashtag", int(hashtag_chat),
-                                  int(hashtag_topic) if hashtag_topic else None, "observe"))
-    plain_chat = os.getenv("PLAIN_CHANNEL_ID", "").strip()
-    if plain_chat:
-        plain_topic = os.getenv("PLAIN_TOPIC_ID", "").strip()
-        plain_sender = os.getenv("PLAIN_SENDER_ID", "").strip()
-        cfg.sources.append(Source("plain", "plain", int(plain_chat),
-                                  int(plain_topic) if plain_topic else None, "observe",
-                                  int(plain_sender) if plain_sender else None))
+    hashtag_chat = _get_id("HASHTAG_CHANNEL_ID")
+    if hashtag_chat is not None:
+        cfg.sources.append(Source("hashtag", "hashtag", hashtag_chat,
+                                  _get_id("HASHTAG_TOPIC_ID"), "observe"))
+    plain_chat = _get_id("PLAIN_CHANNEL_ID")
+    if plain_chat is not None:
+        cfg.sources.append(Source("plain", "plain", plain_chat, _get_id("PLAIN_TOPIC_ID"),
+                                  "observe", _get_id("PLAIN_SENDER_ID")))
 
     if not cfg.telegram_api_id or not cfg.telegram_api_hash:
-        raise ValueError("TELEGRAM_API_ID / TELEGRAM_API_HASH are not set in .env")
+        raise ConfigError("TELEGRAM_API_ID / TELEGRAM_API_HASH are not set in .env")
 
     if not cfg.dry_run and (not cfg.bybit_api_key or not cfg.bybit_api_secret):
-        raise ValueError(
+        raise ConfigError(
             "DRY_RUN=false, but Bybit API keys are not set. "
             "Either add the keys or set DRY_RUN=true."
         )

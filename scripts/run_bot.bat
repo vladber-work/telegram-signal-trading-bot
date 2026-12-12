@@ -8,6 +8,11 @@ cd /d "%~dp0\.."
 :loop
 call venv\Scripts\activate
 python main.py
+if %errorlevel% equ 2 (
+    echo Fix the configuration in .env and start the bot again.
+    pause
+    exit /b 2
+)
 echo.
 echo [%date% %time%] The bot stopped. Restarting in 5 seconds...
 timeout /t 5 /nobreak

@@ -1,8 +1,9 @@
 import asyncio
 import logging
 import os
+import sys
 
-from config import load_config, DATA_DIR, LOG_DIR
+from config import ConfigError, load_config, DATA_DIR, LOG_DIR
 from risk_manager import RiskManager
 from exchange_client import ExchangeClient
 from trade_engine import TradeEngine
@@ -52,4 +53,8 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except ConfigError as e:
+        logger.error("Configuration error: %s", e)
+        sys.exit(2)  # run_bot.bat does not restart the bot on this code

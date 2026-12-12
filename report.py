@@ -32,6 +32,8 @@ from dotenv import load_dotenv
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
+from config import ConfigError, get_bool
+
 logger = logging.getLogger("report")
 
 WINDOW_MS = 7 * 24 * 3600 * 1000  # Bybit returns Closed P&L in windows of at most 7 days
@@ -421,7 +423,10 @@ def main() -> None:
 
     load_dotenv()
     key, secret = os.getenv("BYBIT_API_KEY", ""), os.getenv("BYBIT_API_SECRET", "")
-    testnet = os.getenv("BYBIT_TESTNET", "true").strip().lower() in ("1", "true", "yes", "on")
+    try:
+        testnet = get_bool("BYBIT_TESTNET", True)
+    except ConfigError as e:
+        sys.exit(f"Configuration error: {e}")
     if not key or not secret:
         sys.exit("BYBIT_API_KEY / BYBIT_API_SECRET are not set in .env.")
 
