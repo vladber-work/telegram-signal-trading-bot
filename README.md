@@ -20,9 +20,10 @@ Built with **Python 3, asyncio, Telethon, ccxt, openpyxl, pytest**.
 - **Signal parsing**: regex parsers for two structured signal formats plus channel status updates
   (TP hit, stop hit, cancelled, opposite signal); a sanity check rejects signals whose stop or targets
   are on the wrong side of the entry.
-- **Risk sizing**: position size is chosen so that hitting the stop-loss loses exactly
-  `RISK_PER_TRADE_PCT` of the balance, regardless of the leverage in the signal. Leverage is capped
-  so that the liquidation price stays at least 1.3x farther than the stop (stop 5% -> max 13x).
+- **Risk sizing**: position size targets a loss of `RISK_PER_TRADE_PCT` of the balance at the stop-loss,
+  regardless of the leverage in the signal. The size is computed from the middle of the entry zone, so
+  the real loss differs with the actual fill price, slippage and fees. Leverage is capped so that the
+  estimated liquidation price stays at least 1.3x farther than the stop (stop 5% -> max 13x).
 - **Execution via ccxt**: market or limit entry (best bid/ask with a market fallback), stop-loss
   attached to the entry order, one reduce-only take-profit order per signal target, sized from the
   actually filled quantity, handling of lot multipliers (`1000PEPE`, `SHIB1000`) and coarse lot steps.
@@ -30,8 +31,9 @@ Built with **Python 3, asyncio, Telethon, ccxt, openpyxl, pytest**.
   (not only on channel messages), stop never loosened, reversal on an opposite signal, closing a
   freshly opened position if the channel cancels the signal.
 - **Safety guards**: duplicate filter, entry-zone check, stale-signal check, max concurrent positions,
-  daily loss limit, isolated margin, reconciliation with the exchange after restarts, clock-drift
-  compensation for signed requests.
+  daily loss limit (kept in memory, so a restart resets it), an attempt to switch the account to
+  isolated margin (only a warning is logged if it fails), reconciliation with the exchange after
+  restarts, clock-drift compensation for signed requests.
 - **Observe mode**: records signals from sources that are not traded (e.g. messages without a
   stop-loss) together with the Bybit price at that moment.
 - **Backtester**: replays recorded signals on Bybit 1-minute candles under several stop/target rule
@@ -82,8 +84,7 @@ Built with **Python 3, asyncio, Telethon, ccxt, openpyxl, pytest**.
 ## Installation
 
 ```bash
-git clone https://github.com/vladber-work/telegram-signal-trading-bot.git
-cd telegram-signal-trading-bot
+# from the project folder
 python -m venv venv
 source venv/bin/activate          # Windows: venv\Scripts\activate
 pip install -r requirements.txt
@@ -148,10 +149,14 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-30 tests cover the signal parsers, position sizing and leverage limits, and the backtester
+The tests cover the signal parsers, position sizing and leverage limits, and the backtester
 (including an end-to-end run with a fake public-data client, without network or API keys).
+The trade engine, the exchange client and the Telegram listener are not covered yet.
 
 ## Results
+
+> The figures below are the author's own summary of private trading records. The raw data is not
+> published, so they cannot be reproduced from this repository.
 
 The bot traded a real Bybit account (USDT perpetuals) for about one month, October to November 2026:
 
