@@ -167,22 +167,23 @@ def parse_new_signal_alt(text: str) -> TradeSignal | None:
     )
 
 
-def validate_signal(signal: TradeSignal) -> str | None:
+def validate_signal(signal: TradeSignal, entry: float | None = None) -> str | None:
     """Basic sanity check. Returns the rejection reason or None.
     Protects against a wrongly parsed message: the stop must be on the losing
-    side of the entry, the targets on the winning side."""
-    mid = signal.entry_mid
-    if mid <= 0 or signal.stop_loss <= 0 or not signal.targets:
+    side of the entry, the targets on the winning side. `entry` is the price to check
+    against, by default the middle of the entry zone."""
+    entry = signal.entry_mid if entry is None else entry
+    if entry <= 0 or signal.stop_loss <= 0 or not signal.targets:
         return "zero prices or no targets"
     if signal.direction == "long":
-        if signal.stop_loss >= mid:
+        if signal.stop_loss >= entry:
             return "for a long the stop-loss must be below the entry"
-        if any(t <= mid for t in signal.targets):
+        if any(t <= entry for t in signal.targets):
             return "for a long the targets must be above the entry"
     else:
-        if signal.stop_loss <= mid:
+        if signal.stop_loss <= entry:
             return "for a short the stop-loss must be above the entry"
-        if any(t >= mid for t in signal.targets):
+        if any(t >= entry for t in signal.targets):
             return "for a short the targets must be below the entry"
     return None
 

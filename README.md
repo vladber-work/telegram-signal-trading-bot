@@ -20,9 +20,9 @@ Built with **Python 3, asyncio, Telethon, ccxt, openpyxl, pytest**.
 - **Signal parsing**: regex parsers for two structured signal formats plus channel status updates
   (TP hit, stop hit, cancelled, opposite signal); a sanity check rejects signals whose stop or targets
   are on the wrong side of the entry.
-- **Risk sizing**: position size targets a loss of `RISK_PER_TRADE_PCT` of the balance at the stop-loss,
-  regardless of the leverage in the signal. The size is computed from the middle of the entry zone, so
-  the real loss differs with the actual fill price, slippage and fees. Leverage is capped so that the
+- **Risk sizing**: position size is computed from the current price, so that the move to the stop-loss
+  costs at most `RISK_PER_TRADE_PCT` of the balance, regardless of the leverage in the signal. Slippage
+  and fees come on top. Leverage is capped so that the
   estimated liquidation price stays at least 1.3x farther than the stop (stop 5% -> max 13x).
 - **Execution via ccxt**: market or limit entry (best bid/ask with a market fallback), stop-loss
   attached to the entry order, one reduce-only take-profit order per signal target, sized from the
@@ -30,9 +30,10 @@ Built with **Python 3, asyncio, Telethon, ccxt, openpyxl, pytest**.
 - **Safe retries**: every order carries its own ID. After a timeout the bot looks the order up by that ID
   and, if it is not found, sends it again with the same ID, which Bybit rejects if the first request did
   arrive. After a limit entry the remainder is bought at market only once the limit order is confirmed closed.
-- **Position management**: breakeven after TP1 based on the real position size on the exchange
-  (not only on channel messages), stop never loosened, reversal on an opposite signal, closing a
-  freshly opened position if the channel cancels the signal.
+- **Position management**: after TP1 the stop moves to the average fill price (fees not included),
+  based on the real position size on the exchange and not only on channel messages. The stop is never
+  loosened. Also: reversal on an opposite signal, closing a freshly opened position if the channel
+  cancels the signal.
 - **Safety guards**: duplicate filter, entry-zone check, stale-signal check, max concurrent positions,
   daily loss limit, an attempt to switch the account to
   isolated margin (only a warning is logged if it fails), reconciliation with the exchange after
@@ -166,7 +167,7 @@ The tests cover settings validation, the signal parsers, position sizing and lev
 (including an end-to-end run with a fake public-data client, without network or API keys).
 Order execution is tested against an in-memory exchange with lost requests, lost responses and failed
 lookups. Restarts are simulated by starting a new engine on the same database. Not covered
-yet: routing of observe-only sources in the listener and the request that moves the stop on the exchange.
+yet: routing of observe-only sources in the listener.
 
 ## Results
 

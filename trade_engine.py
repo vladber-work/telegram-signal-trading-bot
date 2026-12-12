@@ -311,7 +311,14 @@ class TradeEngine:
                     self.cfg.entry_zone_tolerance_pct,
                 )
                 return
+            entry_price = current_price / multiplier     # in the units of the signal
+            reason = validate_signal(signal, entry_price)
+            if reason:
+                logger.warning("Signal for %s skipped at the current price %.8g: %s",
+                               signal.symbol, current_price, reason)
+                return
         else:
+            entry_price = signal.entry_mid
             logger.warning(
                 "Exchange not connected: cannot check whether the entry zone for %s "
                 "is still valid. Assuming it is.", signal.symbol,
@@ -363,15 +370,20 @@ class TradeEngine:
             logger.info("A position in the same direction already exists for %s: not opening a new one", signal.symbol)
             return
 
+        # Size from the current price, so that the loss at the stop fits the risk budget. If the
+        # price is closer to the stop than the middle of the zone, the middle is used: otherwise
+        # the size would grow without limit as the price approaches the stop.
+        worst_case = max if signal.direction == "long" else min
+        sizing_price = worst_case(entry_price, signal.entry_mid)
         sizing = self.risk.calculate_position_size(
             account_balance=balance,
-            entry_price=signal.entry_mid,
+            entry_price=sizing_price,
             stop_loss_price=signal.stop_loss,
             signal_leverage=signal.leverage,
         )
 
         if sizing.leverage_used < sizing.leverage_requested:
-            stop_pct = abs(signal.entry_mid - signal.stop_loss) / signal.entry_mid * 100
+            stop_pct = abs(sizing_price - signal.stop_loss) / sizing_price * 100
             logger.info(
                 "Leverage for %s reduced %sx -> %sx: the stop is %.1f%% from entry, with higher "
                 "leverage liquidation would come before the stop-loss",
@@ -449,7 +461,9 @@ class TradeEngine:
 
         self._open_positions[signal.symbol] = {
             "direction": signal.direction,
-            "entry_price": signal.entry_mid,          # in real token units
+            # In real token units. Only a fallback for breakeven, which asks the exchange for the
+            # real average fill price.
+            "entry_price": entry_price,
             "ccxt_symbol": ccxt_symbol,
             "multiplier": multiplier,
             "exchange_quantity": exchange_quantity,     # in exchange units (lots)
@@ -603,7 +617,7 @@ class TradeEngine:
         self._apply_breakeven(symbol, position)
 
     def _apply_breakeven(self, symbol: str, position: dict) -> None:
-        """Moves the position's stop to the entry price (the stop is never loosened:
+        """Moves the position's stop to its average fill price (the stop is never loosened:
         ExchangeClient checks that itself). Marks the position as "breakeven done"."""
         ccxt_symbol = position["ccxt_symbol"]
         exchange_entry_price = position["entry_price"] * position["multiplier"]
@@ -613,7 +627,7 @@ class TradeEngine:
             position["breakeven_done"] = True
         else:
             ok = self.exchange.move_stop_loss_to_breakeven(
-                ccxt_symbol, exchange_entry_price, position.get("direction")
+                ccxt_symbol, exchange_entry_price, position["direction"]
             )
             # The flag is set on success. On failure the TP monitor retries
             # (every 30 s), but no more than BREAKEVEN_MAX_ATTEMPTS times, so the log is not flooded

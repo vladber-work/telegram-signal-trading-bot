@@ -41,6 +41,10 @@ class FakeExchange:
         self.requests = []              # client IDs of all create_order calls, also failed ones
         self.position = 0.0             # signed: + long, - short
         self.balance = 1000.0
+        self.slippage = 0.0             # real fill price minus the quoted one
+        self.entry_price = 0.0          # average fill price of the position
+        self.stop_loss = 0.0            # stop attached to the position, 0 = none
+        self.stop_requests = []         # raw prices sent to move the stop
         self.fail = {}
         self.markets = {"X/USDT:USDT": {}}
 
@@ -87,6 +91,8 @@ class FakeExchange:
         return self._call("create_order", accept)
 
     def _fill(self, order, quantity):
+        if not order["reduceOnly"]:
+            self.entry_price = self.price + self.slippage
         order["filled"] += quantity
         self.position += quantity if order["side"] == "buy" else -quantity
         if order["filled"] >= order["amount"] - 1e-9:
@@ -119,7 +125,8 @@ class FakeExchange:
             if not self.position:
                 return []
             return [{"symbol": "X/USDT:USDT", "contracts": abs(self.position),
-                     "side": "long" if self.position > 0 else "short", "entryPrice": self.price}]
+                     "side": "long" if self.position > 0 else "short", "entryPrice": self.entry_price,
+                     "info": {"stopLoss": str(self.stop_loss or "")}}]
         return self._call("fetch_positions", action)
 
     def fetch_ticker(self, symbol):
@@ -138,6 +145,18 @@ class FakeExchange:
                 if o["status"] == "open":
                     o["status"] = "canceled"
         return self._call("cancel_all_orders", action)
+
+    def price_to_precision(self, symbol, price):
+        return f"{price:.2f}"
+
+    def market(self, symbol):
+        return {"id": symbol.split("/")[0] + "USDT"}
+
+    def private_post_v5_position_trading_stop(self, params):
+        def action():
+            self.stop_requests.append(params["stopLoss"])
+            self.stop_loss = float(params["stopLoss"])
+        return self._call("private_post_v5_position_trading_stop", action)
 
     # ---- things that happen on the exchange without the bot
     def fill_take_profit(self, index):

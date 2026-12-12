@@ -68,9 +68,9 @@ class RiskManager:
         signal_leverage: int,
     ) -> SizingResult:
         """
-        Sizes the position so that if the stop-loss is hit the loss equals
-        exactly RISK_PER_TRADE_PCT of the balance,
-        regardless of the leverage stated in the signal.
+        Sizes the position so that a move from entry_price to the stop-loss loses
+        RISK_PER_TRADE_PCT of the balance, regardless of the leverage stated in the signal.
+        Slippage and fees come on top of that.
 
         Leverage is used only to compute the required margin, not to
         determine the risk: the risk is always fixed in money.

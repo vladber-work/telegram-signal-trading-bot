@@ -608,62 +608,47 @@ class ExchangeClient:
         except ccxt.BaseError as e:
             logger.warning("Could not cancel orders for %s: %s", symbol, e)
 
-    def get_current_stop_loss(self, symbol: str) -> float | None:
-        """Price of the stop-loss currently set on the position. 0.0 means no stop,
-        None means it could not be determined."""
-        try:
-            for pos in self._retry(self.exchange.fetch_positions, [symbol]):
-                if float(pos.get("contracts") or 0) <= 0:
-                    continue
-                info = pos.get("info") or {}
-                raw = info.get("stopLoss")
-                if raw in (None, ""):
-                    raw = pos.get("stopLossPrice")
-                return float(raw or 0)
-            return 0.0
-        except Exception as e:
-            logger.warning("Could not get the current stop for %s: %s", symbol, e)
-            return None
-
-    def move_stop_loss_to_breakeven(self, symbol: str, entry_price: float,
-                                    direction: str | None = None) -> bool:
+    def move_stop_loss_to_breakeven(self, symbol: str, fallback_price: float, direction: str) -> bool:
         """
-        Moves the stop-loss to the entry price through the "raw" (implicit) ccxt
+        Moves the stop-loss to the average fill price of the position, as the exchange reports
+        it (fallback_price is used only if it does not), through the "raw" (implicit) ccxt
         method for the Bybit V5 endpoint POST /v5/position/trading-stop.
 
         The stop is only tightened and never loosened: if the position already
         has a stop better than breakeven (for example, set manually in profit),
         it is left as is.
 
+        Fees are not included: an exit at this stop still costs the trading fees.
+
         Returns True if the stop is at breakeven or better (done), and False if
         it could not be moved; the bot will then retry on the next check.
         """
         try:
-            if direction in ("long", "short"):
-                current = self.get_current_stop_loss(symbol)
-                if current is None:
-                    logger.warning(
-                        "Not moving the stop for %s to breakeven: could not check the current "
-                        "stop (do not want to loosen it). Will retry later.", symbol,
-                    )
-                    return False
-                if current > 0:
-                    better = (entry_price > current) if direction == "long" else (entry_price < current)
-                    if not better:
-                        logger.info(
-                            "The stop for %s is already better than breakeven (%s vs %s): leaving it",
-                            symbol, current, entry_price,
-                        )
-                        return True
-            market = self.exchange.market(symbol)
-            params = {
+            positions = self._retry(self.exchange.fetch_positions, [symbol])
+            position = next((p for p in positions if float(p.get("contracts") or 0) > 0), None)
+            if position is None:
+                logger.info("No open position for %s: no stop to move", symbol)
+                return False
+
+            entry_price = float(position.get("entryPrice") or fallback_price)
+            # Rounded to the price step: the exchange may reject a price like 0.30000000000000004.
+            target = self.exchange.price_to_precision(symbol, entry_price)
+
+            info = position.get("info") or {}
+            current = float(info.get("stopLoss") or position.get("stopLossPrice") or 0)
+            if current > 0:
+                already_there = current >= float(target) if direction == "long" else current <= float(target)
+                if already_there:
+                    logger.info("The stop for %s is already at breakeven or better (%s vs %s): leaving it",
+                                symbol, current, target)
+                    return True
+            self.exchange.private_post_v5_position_trading_stop({
                 "category": "linear",
-                "symbol": market["id"],
-                "stopLoss": str(entry_price),
+                "symbol": self.exchange.market(symbol)["id"],
+                "stopLoss": target,
                 "positionIdx": 0,
-            }
-            self.exchange.private_post_v5_position_trading_stop(params)
-            logger.info("Stop-loss for %s moved to breakeven (%s)", symbol, entry_price)
+            })
+            logger.info("Stop-loss for %s moved to breakeven (%s)", symbol, target)
             return True
         except Exception as e:
             logger.warning(
