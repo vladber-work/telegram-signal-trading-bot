@@ -183,7 +183,9 @@ The tests cover settings validation, the signal parsers, position sizing and lev
 (including an end-to-end run with a fake public-data client, without network or API keys).
 Order execution is tested against an in-memory exchange with lost requests, lost responses and failed
 lookups. Restarts are simulated by starting a new engine on the same database.
-The new order execution and the dry run on live prices have not been verified against the real Bybit API yet.
+The dry run was also checked by hand on live public Bybit prices with made-up signals: it sized a position
+by the configured risk and skipped a signal whose entry zone the price had already left.
+The new order execution has not been verified against the real Bybit API yet.
 
 ## Results
 
@@ -205,6 +207,21 @@ largest drop from a peak after fees was 124% of all fees paid in the period. The
 the account is not given: it needs the account balance, which the export does not contain. The picture
 is made with `python charts.py statistics.xlsx docs/results.png`.
 
+### Backtest of two observed sources
+
+Two more signal sources were only recorded, never traded. `backtest.py` replayed their signals from
+28 October to 15 November 2026 on Bybit 1-minute candles. Results are after 0.2% fees per trade, in R
+(units of risk per trade); a range covers all the stop/target rules tried.
+
+| Source | Trades | Rules tried | Total | Profit factor |
+|---|---|---|---|---|
+| A | 42 | 6 | -8.8R to -3.1R | 0.48 to 0.86 |
+| B | 9 | 3 | +0.5R to +8.1R | 1.19 to 2.57 |
+
+Source A lost money under every rule. Source B looks profitable, but this rests on 4 winning trades out
+of 9, which proves nothing. Another 4 of its signals were rejected because their targets were implausibly
+far from the price.
+
 ### Lessons learned
 
 - **Fees made up about 91% of the net loss.** Before fees the result was close to zero, slightly
@@ -213,8 +230,7 @@ is made with `python charts.py statistics.xlsx docs/results.png`.
   winner was only 0.54 of the average loser.
 - **Per-trade risk does not cap correlated risk.** On one of the five worst days, positions in five
   coins, all in the same direction, were closed at a loss within one hour.
-- **Small samples prove little.** Two more signal sources were recorded in observe mode and never
-  traded. After removing duplicates they gave only 42 and 13 usable signals.
+- **Small samples prove little.** The best backtest result comes from the source with only 9 trades.
 
 ## Security notes
 
