@@ -1,9 +1,9 @@
 """
 Observation of additional signal sources (no trading).
 
-Some sources do not contain all the parameters needed for trading, e.g. a channel that
-posts "#XYZ/USDT SHORT, Плечо 5x-50x, Сл: на ваше усмотрение" (no stop-loss) or a single
-trader posting "XYZUSDT шорт / Вход 0.5 / Цель 0.45 / 0.1% депозита 5x" (no stop-loss).
+Some sources do not contain all the parameters needed for trading, e.g. they give a coin,
+a direction and a target but no stop-loss. The messages are in Russian, so the patterns
+below contain Russian words; each parser lists them with a translation.
 So the bot does NOT trade them and instead writes to observe_journal.csv:
   - every signal (coin, direction, entry/targets if present) + the Bybit price at the
     moment of the signal, so that different exit rules can be checked on candles later;
@@ -32,7 +32,10 @@ def _num(s: str) -> float:
 
 
 def parse_hashtag_signal(text: str) -> dict | None:
-    """#XYZ/USDT\\nSHORT\\nПлечо: 5x-50x\\nСл:На ваше усмотрение\\nТп: 60%+"""
+    """Lines: "#COIN/USDT", direction, leverage range, take-profit in % (no stop-loss).
+
+    Keywords: ЛОНГ = long, ШОРТ = short, Плечо = leverage, Тп = take-profit.
+    """
     m = re.search(r"#([A-Za-z0-9]+)\s*/\s*USDT\b[\s\S]{0,40}?\b(LONG|SHORT|ЛОНГ|ШОРТ)\b", text, re.I)
     if not m:
         return None
@@ -48,7 +51,11 @@ def parse_hashtag_signal(text: str) -> dict | None:
 
 
 def parse_plain_signal(text: str) -> dict | None:
-    """XYZUSDT шорт\\nВход 0.5000\\nЦель 0.4500\\n0.1% депозита 5x"""
+    """Lines: "COINUSDT direction", entry, target(s), position size in % and leverage (no stop-loss).
+
+    Keywords: лонг = long, шорт = short, Вход = entry, Цель/Цели = target(s),
+    депозита = of the deposit, и ниже = or lower, и выше = or higher.
+    """
     m = re.search(r"\b([A-Z0-9]{1,20})USDT\s+(лонг|шорт|long|short)\b", text, re.I)
     if not m or not re.search(r"\bВход\b", text, re.I):
         return None

@@ -85,9 +85,11 @@ def test_to_ccxt_symbol():
     assert to_ccxt_symbol("BTCUSDT") == "BTC/USDT:USDT"
 
 
+# The observed sources write in Russian, so the test messages are Russian too (all made up).
 def test_hashtag_observe_format():
-    s = parse_hashtag_signal("#XYZ/USDT\nSHORT\nПлечо: 5x-50x\nСл:На ваше усмотрение\nТп: 60%+")
-    assert s["symbol"] == "XYZUSDT" and s["direction"] == "short" and s["leverage"] == "5-50"
+    s = parse_hashtag_signal("#XYZ/USDT\nSHORT\nПлечо: 3x-10x\nТп: 40%")
+    assert s["symbol"] == "XYZUSDT" and s["direction"] == "short" and s["leverage"] == "3-10"
+    assert s["note"] == "TP 40% (incl. leverage)"
     assert parse_hashtag_signal("Фиксируем частично") is None
 
 
