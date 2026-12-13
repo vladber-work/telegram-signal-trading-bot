@@ -17,7 +17,7 @@ import csv
 import logging
 import os
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 
 logger = logging.getLogger("journal")
 
@@ -63,7 +63,7 @@ class SignalJournal:
 
     @staticmethod
     def _now() -> str:
-        return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        return datetime.now(timezone.utc).isoformat(sep=" ", timespec="seconds")
 
     def log_signal(self, source: str, mode: str, signal) -> None:
         if self._seen(f"S|{source}|{signal.dedup_key}"):

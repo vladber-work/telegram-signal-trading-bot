@@ -1,7 +1,9 @@
 """Tests for the candle-based backtester. No network and no API keys are used."""
+import csv
 import os
 import sys
 import types
+from datetime import datetime
 
 import pytest
 
@@ -65,6 +67,38 @@ def test_load_signals_skips_duplicates_messages_and_unlisted():
     assert sigs[0]["price"] == 1.0 and isinstance(sigs[0]["ts"], int)
 
 
+def write_journal(path, *times):
+    row = {"source": "s", "event": "signal", "direction": "long", "bybit_symbol": "X/USDT:USDT", "bybit_price": "1"}
+    with open(path, "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.DictWriter(f, fieldnames=["time", "symbol", *row])
+        w.writeheader()
+        for n, t in enumerate(times):
+            w.writerow({"time": t, "symbol": f"X{n}", **row})
+
+
+def test_journal_time_does_not_depend_on_the_computer(tmp_path):
+    """Used to be local time without an offset: on another computer wrong candles were loaded."""
+    write_journal(tmp_path / "j.csv", "2026-01-05 10:00:00+00:00", "2026-01-05 12:00:00+02:00")
+    assert [s["ts"] for s in bt.load_signals(tmp_path / "j.csv")] == [1767607200000, 1767607200000]
+
+
+def test_old_journal_without_an_offset_is_local_time(tmp_path):
+    write_journal(tmp_path / "j.csv", "2026-01-05 10:00:00", "2026-01-05 10:00:00+00:00")   # mixed is fine
+    old, _new = bt.load_signals(tmp_path / "j.csv")
+    assert old["ts"] == int(datetime(2026, 1, 5, 10).timestamp() * 1000)
+
+
+def test_summary_shows_fees_and_drawdown():
+    def trade(time, hours, r):
+        return {"source": "s", "rule": "rule", "time": time, "hours": hours, "R": r, "fee_R": 0.04, "finished": True}
+    # Closed in the order +2, -1, -1, +3: the drawdown is 2. In the order of opening it would be 1.
+    trades = [trade("2026-01-05 10:00:00+00:00", 9, -1.0), trade("2026-01-05 11:00:00+00:00", 1, 2.0),
+              trade("2026-01-05 12:00:00+00:00", 20, 3.0), trade("2026-01-05 13:00:00+00:00", 2, -1.0)]
+    line = next(x for x in bt.summarize(trades) if x.startswith("rule"))
+    assert "before fees   +3.16R - fees  0.16R = total   +3.00R" in line
+    assert "max drawdown  2.00R" in line
+
+
 def test_rule_selection():
     sigs = {s["symbol"]: s for s in bt.load_signals(SAMPLE)}
     rules, reason = bt.rules_for(sigs["AAAUSDT"])           # no own targets -> fixed rules
@@ -99,10 +133,21 @@ def test_main_runs_end_to_end_without_api_keys(tmp_path, monkeypatch):
 
     monkeypatch.setitem(sys.modules, "ccxt", types.SimpleNamespace(bybit=FakeBybit))
     monkeypatch.setattr(bt.time, "sleep", lambda s: None)
-    monkeypatch.setattr(sys, "argv", ["backtest.py", "--journal", SAMPLE, "--out-dir", str(tmp_path)])
+    monkeypatch.setattr(sys, "argv", ["backtest.py", "--journal", SAMPLE, "--out-dir", str(tmp_path), "--chart"])
     for k in ("BYBIT_API_KEY", "BYBIT_API_SECRET"):
         monkeypatch.delenv(k, raising=False)
     bt.main()
     report = (tmp_path / "backtest_report.txt").read_text(encoding="utf-8")
     assert "===== hashtag =====" in report and "===== plain =====" in report
     assert (tmp_path / "backtest_trades.csv").exists()
+    assert [p.name for p in sorted(tmp_path.glob("*.png"))] == ["backtest_equity_1.png", "backtest_equity_2.png"]
+
+
+def test_blocked_bybit_gives_a_clear_message(tmp_path, monkeypatch):
+    def blocked():
+        raise RuntimeError("403 Forbidden")
+    monkeypatch.setitem(sys.modules, "ccxt", types.SimpleNamespace(
+        bybit=lambda config: types.SimpleNamespace(load_markets=blocked)))
+    monkeypatch.setattr(sys, "argv", ["backtest.py", "--journal", SAMPLE, "--out-dir", str(tmp_path)])
+    with pytest.raises(SystemExit, match="blocked in some countries"):
+        bt.main()

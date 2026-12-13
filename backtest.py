@@ -28,14 +28,22 @@ No API keys are needed: only public market data is downloaded.
 Usage:
     python backtest.py --journal examples/sample_signals.csv
     python backtest.py                     # uses data/observe_journal.csv
-Output: backtest_report.txt (summary) and backtest_trades.csv (one row per
-signal and rule) in the --out-dir folder (default: data).
+    python backtest.py --chart             # also draws equity curves (needs matplotlib)
+Output: backtest_report.txt (summary), backtest_trades.csv (one row per signal and
+rule) and backtest_equity_N.png (with --chart, one per source) in the --out-dir
+folder (default: data).
+
+Times in the journal are UTC with an explicit offset. Times without an offset
+(journals recorded by older versions) are read as local time of this computer.
 """
 import argparse
 import csv
 import os
+import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+
+from charts import equity_chart, max_drawdown
 
 HOLD_HOURS = 48          # maximum holding time, then the position is closed at market
 FEE_PCT = 0.2            # fee per trade, % of position size
@@ -64,7 +72,8 @@ def load_signals(path):
     for r in rows:
         if r["event"] != "signal" or not r["bybit_symbol"] or not r["bybit_price"]:
             continue
-        t = datetime.strptime(r["time"], "%Y-%m-%d %H:%M:%S")
+        # astimezone() reads a time without an offset as local time
+        t = datetime.fromisoformat(r["time"]).astimezone(timezone.utc)
         key = (r["source"], r["symbol"], r["direction"])
         if key in last and (t - last[key]).total_seconds() < DEDUP_MIN * 60:
             continue
@@ -158,29 +167,54 @@ def evaluate_signal(signal, candles):
         trades.append({
             "time": signal["time"], "source": signal["source"], "symbol": signal["symbol"],
             "direction": signal["direction"], "rule": name, "entry": signal["price"],
-            "R": round(to_r(real, sl), 3), "outcome": outcome, "targets_hit": hit,
+            "R": round(to_r(real, sl), 3), "fee_R": round(FEE_PCT / sl, 3), "outcome": outcome, "targets_hit": hit,
             "max_drawdown_pct": round(mae, 2), "hours": round(hours, 1), "finished": done,
         })
     return trades, reason
 
 
+def finished_by_rule(trades, source):
+    """{rule: finished trades of the source, in the order they were closed}"""
+    def closed_at(trade):
+        opened = datetime.fromisoformat(trade["time"]).astimezone(timezone.utc)
+        return opened + timedelta(hours=trade["hours"])
+    rules: dict[str, list[dict]] = {}
+    for t in sorted((t for t in trades if t["source"] == source and t["finished"]), key=closed_at):
+        rules.setdefault(t["rule"], []).append(t)
+    return rules
+
+
+def draw_charts(trades, out_dir):
+    """One picture per source. They are numbered: a source name may not be a valid file name."""
+    for n, src in enumerate(dict.fromkeys(t["source"] for t in trades), 1):
+        rules = finished_by_rule(trades, src)
+        if rules:
+            equity_chart(os.path.join(out_dir, f"backtest_equity_{n}.png"),
+                         {rule: [t["R"] for t in st] for rule, st in rules.items()},
+                         f"Backtest of '{src}', after fees", "Running total, R", "Closed trades")
+
+
 def summarize(trades):
-    """Builds the text summary per source and rule (finished trades only)."""
-    lines = [f"Signal backtest on Bybit 1-minute candles, {datetime.now():%Y-%m-%d %H:%M}",
+    """Builds the text summary per source and rule (finished trades only). The drawdown is
+    the largest drop of the running total in R, with the trades in the order they were closed."""
+    lines = [f"Signal backtest on Bybit 1-minute candles, {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC",
              f"Max holding time {HOLD_HOURS} h, fee {FEE_PCT}% per trade, results in R (units of risk).",
              f"Unfinished trades (signal younger than {HOLD_HOURS} h and still open) are excluded.", ""]
     for src in dict.fromkeys(t["source"] for t in trades):
-        st = [t for t in trades if t["source"] == src and t["finished"]]
-        if not st:
+        rules = finished_by_rule(trades, src)
+        if not rules:
             continue
         lines.append(f"===== {src} =====")
-        for rule in dict.fromkeys(t["rule"] for t in st):
-            rs = [t["R"] for t in st if t["rule"] == rule]
+        for rule, st in rules.items():
+            rs = [t["R"] for t in st]
+            fees = sum(t["fee_R"] for t in st)
             wins = [r for r in rs if r > 0]
             losses = [r for r in rs if r < 0]
             pf = sum(wins) / -sum(losses) if losses else float("inf")
             lines.append(f"{rule:40s} trades {len(rs):3d} | winners {len(wins):3d} ({len(wins)/len(rs)*100:3.0f}%) "
-                         f"| total {sum(rs):+7.2f}R | avg {sum(rs)/len(rs):+.3f}R | profit factor {pf:.2f}")
+                         f"| before fees {sum(rs) + fees:+7.2f}R - fees {fees:5.2f}R = total {sum(rs):+7.2f}R "
+                         f"| avg {sum(rs)/len(rs):+.3f}R | profit factor {pf:.2f} "
+                         f"| max drawdown {max_drawdown(rs):5.2f}R")
         lines.append("")
     return lines
 
@@ -190,6 +224,7 @@ def main():
     parser.add_argument("--journal", default=os.path.join(os.getenv("DATA_DIR", "data"), "observe_journal.csv"),
                         help="signal journal CSV (default: data/observe_journal.csv)")
     parser.add_argument("--out-dir", default=os.getenv("DATA_DIR", "data"), help="where to write the results")
+    parser.add_argument("--chart", action="store_true", help="also draw equity curves (needs matplotlib)")
     args = parser.parse_args()
 
     if not os.path.exists(args.journal):
@@ -197,7 +232,10 @@ def main():
         return
     import ccxt  # imported here so the pure functions above can be tested without it
     ex = ccxt.bybit({"enableRateLimit": True, "options": {"defaultType": "swap"}})
-    ex.load_markets()
+    try:
+        ex.load_markets()
+    except Exception as e:
+        sys.exit(f"Bybit market data is not available (it is blocked in some countries): {str(e)[:200]}")
     signals = load_signals(args.journal)
     print(f"Signals to check: {len(signals)}")
     trades = []
@@ -223,6 +261,8 @@ def main():
     with open(os.path.join(args.out_dir, "backtest_report.txt"), "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
     print("\n".join(lines))
+    if args.chart:
+        draw_charts(trades, args.out_dir)
 
 
 if __name__ == "__main__":

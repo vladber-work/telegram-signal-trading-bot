@@ -11,7 +11,7 @@ Bybit USDT perpetual futures with fixed-risk position sizing, an exchange-side s
 staged take-profits and automatic breakeven. It also includes an observe-only mode that records
 signals from other sources, and a backtester that replays recorded signals on 1-minute candles.
 
-Built with **Python 3, asyncio, Telethon, ccxt, openpyxl, pytest**.
+Built with **Python 3, asyncio, Telethon, ccxt, SQLite, openpyxl, pytest**.
 
 ## Features
 
@@ -47,7 +47,8 @@ Built with **Python 3, asyncio, Telethon, ccxt, openpyxl, pytest**.
   stop-loss) together with the Bybit price at that moment. On testnet these are testnet prices, so record
   signals for the backtester in a dry run or on mainnet.
 - **Backtester**: replays recorded signals on Bybit 1-minute candles under several stop/target rule
-  sets, results in R (units of risk), fees included. Needs no API keys.
+  sets. Reports results in R (units of risk) before and after fees, win rate, profit factor and max
+  drawdown, and can draw equity curves. Needs no API keys.
 - **Reporting**: exports Bybit Closed P&L to an Excel workbook with formulas (per position, per close,
   per coin, per day).
 
@@ -90,6 +91,7 @@ Built with **Python 3, asyncio, Telethon, ccxt, openpyxl, pytest**.
 | `exchange_client.py` | ccxt wrapper for Bybit: `MarketData` (public, read-only) and `ExchangeClient` (orders) |
 | `observer.py` | Observe-only sources and their journal |
 | `backtest.py` | Signal replay on 1-minute candles |
+| `charts.py` | Equity curves and max drawdown (matplotlib) |
 | `report.py` | Excel P&L report from Bybit Closed P&L |
 | `get_chat_ids.py` | Helper that prints your chat and topic IDs |
 
@@ -148,12 +150,16 @@ Logs go to `logs/bot.log`, journals to `data/`.
 
 ```bash
 python backtest.py --journal data/observe_journal.csv
+python backtest.py --chart          # also draws equity curves (pip install -r requirements-dev.txt)
 ```
 
 It downloads public 1-minute candles from Bybit, so no API keys are needed. Bybit blocks
 requests from some countries (HTTP 403); the backtester cannot run there. `examples/sample_signals.csv`
 documents the journal format and is used by the tests; its prices are synthetic, so running it against
 real candles gives meaningless numbers. Use a journal recorded by the bot instead.
+
+Known limits: only the journal of observe-only sources can be replayed, not the signals the bot traded;
+the entry is always the market price at signal time; slippage is not modelled.
 
 ### Report
 
@@ -189,6 +195,13 @@ The raw export is private and is not published.
 | Win rate | 73.3% | 58.4% |
 | Profit factor (gross profit / gross loss) | 0.98 | 0.75 |
 
+![Running total of 281 closed positions as a share of all fees paid: it ends at -9% before fees and at -109% after fees](docs/results.png)
+
+The chart shows the running total relative to all fees paid, because amounts of money are private. The
+largest drop from a peak after fees was 124% of all fees paid in the period. The drawdown in percent of
+the account is not given: it needs the account balance, which the export does not contain. The picture
+is made with `python charts.py statistics.xlsx docs/results.png`.
+
 ### Lessons learned
 
 - **Fees made up about 91% of the net loss.** Before fees the result was close to zero, slightly
@@ -199,6 +212,7 @@ The raw export is private and is not published.
   coins, all in the same direction, were closed at a loss within one hour.
 - **Small samples prove little.** Two more signal sources were recorded in observe mode and never
   traded. After removing duplicates they gave only 42 and 13 usable signals.
+
 ## Security notes
 
 - `.env`, `*.session`, `data/` and `logs/` are git-ignored: they contain API keys, Telegram account

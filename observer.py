@@ -14,7 +14,7 @@ import csv
 import logging
 import os
 import re
-from datetime import datetime
+from datetime import timezone
 
 logger = logging.getLogger("observer")
 
@@ -118,7 +118,7 @@ class Observer:
             reply_to = None  # the message was just posted into the topic, it is not a reply
         stamp = (getattr(msg, "edit_date", None) if edited else None) or msg.date
         row = {
-            "time": datetime.fromtimestamp(stamp.timestamp()).strftime("%Y-%m-%d %H:%M:%S"),
+            "time": stamp.astimezone(timezone.utc).isoformat(sep=" ", timespec="seconds"),
             "source": source_name,
             "msg_id": msg.id,
             "reply_to": reply_to or "",
