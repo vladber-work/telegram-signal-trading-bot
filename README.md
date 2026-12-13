@@ -1,5 +1,7 @@
 # Telegram Signal Trading Bot
 
+[![CI](https://github.com/vladber-work/telegram-signal-trading-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/vladber-work/telegram-signal-trading-bot/actions/workflows/ci.yml)
+
 > [!WARNING]
 > **Educational project. Not financial advice. Use at your own risk.**
 > Trading leveraged crypto futures can lose more money than you expect, fast.
@@ -98,7 +100,8 @@ Built with **Python 3, asyncio, Telethon, ccxt, SQLite, openpyxl, pytest**.
 ## Installation
 
 ```bash
-# from the project folder
+git clone https://github.com/vladber-work/telegram-signal-trading-bot.git
+cd telegram-signal-trading-bot
 python -m venv venv
 source venv/bin/activate          # Windows: venv\Scripts\activate
 pip install -r requirements.txt
