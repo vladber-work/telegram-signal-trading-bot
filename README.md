@@ -185,7 +185,10 @@ Order execution is tested against an in-memory exchange with lost requests, lost
 lookups. Restarts are simulated by starting a new engine on the same database.
 The dry run was also checked by hand on live public Bybit prices with made-up signals: it sized a position
 by the configured risk and skipped a signal whose entry zone the price had already left.
-The new order execution has not been verified against the real Bybit API yet.
+
+An earlier version of the bot traded live on Bybit (see [Results](#results)). The order execution was
+rewritten after that: it is covered by tests with a simulated exchange, but has not been run against the
+real Bybit API yet.
 
 ## Results
 
